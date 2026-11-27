@@ -1,0 +1,72 @@
+:root {
+  font-family: var(--ui);
+  color: #151515;
+  background: #f7f7f7;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  color-scheme: light;
+  --paper: #fff;
+  --ink: #151515;
+  --muted: #555;
+  --line: #d4d4d4;
+  --soft: #f1f1f1;
+  --ui: system-ui, 'Segoe UI', Arial, sans-serif;
+  --mono: 'Cascadia Mono', Consolas, 'Liberation Mono', monospace;
+  --math: 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', math;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+h1, h2, h3, p { margin: 0; }
+button, input, select { color: inherit; font: inherit; }
+button, select, summary { cursor: pointer; }
+a { color: inherit; text-underline-offset: 0.23em; }
+sub { line-height: 0; }
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+input, select {
+  min-width: 0;
+  width: 100%;
+  min-height: 2.6rem;
+  border: 1px solid #b8b8b8;
+  border-radius: 0;
+  background-color: var(--paper);
+  font-size: 0.9rem;
+  padding: 0.55rem 0.65rem;
+}
+
+select {
+  appearance: none;
+  padding-right: 1.8rem;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--ink) 50%),
+    linear-gradient(135deg, var(--ink) 50%, transparent 50%);
+  background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  text-overflow: ellipsis;
+}
+
+input[aria-invalid='true'], select[aria-invalid='true'] {
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+math, .math-index {
+  font-family: var(--math);
+}
+
+.math-index {
+  white-space: nowrap;
+  font-style: italic;
+  font-size: 1.08em;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
