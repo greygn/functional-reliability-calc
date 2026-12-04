@@ -4,7 +4,8 @@ import { equations } from './equations'
 import type { Activation, Flow } from './equations'
 import { disturbances, factors, reliabilityAspects } from './factors'
 import { formatNumber } from './format'
-import { epsilon, integrationStep, interval } from './model'
+import { radarVertexCount } from './forecast'
+import { defaultModelRate, integrationStep, interval, maxEquationStep, maxSmoothingFraction, responseTime, speedResponseTime } from './model'
 
 const num = (value: number) => <mn>{String(value).replace('.', ',')}</mn>
 const variable = (name: string) => <mi>{name}</mi>
@@ -14,7 +15,8 @@ const frac = (top: ReactNode, bottom: ReactNode) => <mfrac>{top}{bottom}</mfrac>
 const add = (...nodes: ReactNode[]) => combine('+', nodes)
 const mul = (...nodes: ReactNode[]) => combine('·', nodes)
 const time = parens(variable('t'))
-const atTime = (name: string, index: number) => <mrow>{sub(name, index)}{time}</mrow>
+const atTime = (name: string, index: number | string) => <mrow>{sub(name, index)}{time}</mrow>
+const targetAt = (index: number | 'i', moment = time) => <mrow><msup>{sub('m', index)}<mo>*</mo></msup>{moment}</mrow>
 
 function combine(sign: string, nodes: ReactNode[]) {
   return <mrow>{nodes.map((node, i) => <Fragment key={i}>{i > 0 && <mo>{sign}</mo>}{node}</Fragment>)}</mrow>
@@ -25,7 +27,7 @@ function Formula({ children }: { children: ReactNode }) {
 }
 
 function activationFormula([id, source, kind, a, b, c, center]: Activation) {
-  const x = sub('m', source)
+  const x = sub('x', source)
   const e = (exponent: ReactNode) => <msup><mi mathvariant="normal">e</mi>{exponent}</msup>
   let expression: ReactNode
 
@@ -56,16 +58,38 @@ function activationFormula([id, source, kind, a, b, c, center]: Activation) {
 }
 
 function flowFormula(name: 'B' | 'D', factor: number, flow: Flow) {
-  const terms = flow.terms.map(([id, source]) => <mrow>{sub('f', id)}{parens(atTime('m', source))}</mrow>)
-  const shocks = flow.shocks.map((id) => atTime('Fak', id))
-  if (shocks.length > 0) terms.push(shocks.length === 1 ? shocks[0] : parens(add(...shocks)))
+  const terms = flow.terms.map(([id, source]) => frac(
+    <mrow>{sub('f', id)}{parens(atTime('x', source))}</mrow>,
+    <mrow>{sub('f', id)}{parens(num(0.5))}</mrow>,
+  ))
+  const shocks = flow.shocks.map((id) => atTime('u', id))
+  const meanShock = shocks.length === 1 ? shocks[0] : frac(add(...shocks), num(shocks.length))
+  const product = terms.length === 1 ? terms[0] : <msup>{parens(mul(...terms))}{frac(num(1), num(terms.length))}</msup>
 
-  return <Formula>{atTime(name, factor)}<mo>=</mo>{mul(...terms)}</Formula>
+  return <Formula>{atTime(name, factor)}<mo>=</mo>{shocks.length ? mul(product, parens(add(num(1), meanShock))) : product}</Formula>
 }
 
-export function FactorDerivative({ index = 'i' }: { index?: string | number }) {
+function balanceFormula(index: number | 'i', openScale: boolean) {
+  const growth = atTime('B', index)
+  const decline = atTime('D', index)
+  const balance = openScale ? frac(growth, mul(num(2), decline)) : frac(growth, add(growth, decline))
+  return <Formula>{atTime('q', index)}<mo>=</mo>{balance}</Formula>
+}
+
+function targetFormula(index: number | 'i') {
+  return <Formula>{targetAt(index)}<mo>=</mo>{add(sub('L', index), mul(sub('s', index), atTime('q', index)))}</Formula>
+}
+
+function directionFormula(index: number | 'i') {
+  const start = parens(num(0))
+  const gap = combine('−', [targetAt(index, start), <mrow>{sub('m', index)}{start}</mrow>])
+  return <Formula>{sub('σ', index)}<mo>=</mo><mi mathvariant="normal">sgn</mi>{parens(gap)}</Formula>
+}
+
+export function FactorDerivative({ index = 'i' }: { index?: number | 'i' }) {
+  const gap = combine('−', [sub('ℓ', index), atTime('m', index)])
   return <Formula>{frac(<mrow><mi>d</mi>{sub('m', index)}</mrow>, <mrow><mi>d</mi><mi>t</mi></mrow>)}
-    <mo>=</mo>{frac(<mrow>{sub('B', index)}{time}<mo>−</mo>{sub('D', index)}{time}</mrow>, sub('m', index))}
+    <mo>=</mo>{mul(frac(variable('r'), variable('T')), atTime('κ', index), parens(gap))}
   </Formula>
 }
 
@@ -113,60 +137,80 @@ function DisturbancePassport() {
 
 export default function ModelFormulas() {
   const equationList = useRef<HTMLDivElement>(null)
-  const physical = <msubsup><mi>m</mi><mi>i</mi><mtext>физ</mtext></msubsup>
-  const min = <msub><mi>m</mi><mrow><mi>i</mi><mo>,</mo><mi>min</mi></mrow></msub>
-  const max = <msub><mi>m</mi><mrow><mi>i</mi><mo>,</mo><mi>max</mi></mrow></msub>
+  const physical = atTime('m', 'i')
+  const min = sub('L', 'i')
+  const relative = sub('z', 'i')
+  const normalized = sub('x', 'i')
+  const span = sub('s', 'i')
 
   return <section id="formulas" className="formula-section" aria-labelledby="formula-heading">
     <div className="section-intro">
-      <div><h2 id="formula-heading">Формулы модели</h2><p>Нормировка, система уравнений и все функции влияния.</p></div>
+      <div><h2 id="formula-heading">Формулы модели</h2><p>Сценарная динамика факторов, нормировка и функции влияния.</p></div>
       <a className="button button-outline" href="#calculator">К калькулятору</a>
     </div>
     <div className="method-grid">
       <section className="method">
         <h3>Нормировка факторов</h3>
-        <Formula>{sub('m', 'i')}<mo>=</mo><mi>clip</mi>{parens(
-          frac(combine('−', [physical, min]), combine('−', [max, min])),
-          <mo>,</mo>, <mi>ε</mi>, <mo>,</mo>, num(1),
-        )}</Formula>
-        <p>Нижняя граница ε = {formatNumber(epsilon)}. Порядковые уровни кодируются числами от 1. Для открытых шкал рабочий максимум указан у поля ввода. Значения ниже ε и выше 1 приводятся к ближайшей границе.</p>
-        <Formula>{physical}<mo>=</mo>{add(min, mul(sub('m', 'i'), parens(combine('−', [max, min]))))}</Formula>
+        <Formula>{relative}<mo>=</mo>{frac(combine('−', [physical, min]), span)}</Formula>
+        <p>L — физический минимум. Для ограниченных шкал s — ширина диапазона и x = z. Для открытых шкал s — опорный масштаб. От 0 до 0,5 сохраняется x = z, затем аргумент функций влияния плавно приближается к 1.</p>
+        <Formula>{normalized}<mo>=</mo>{combine('−', [num(1), frac(num(0.25), relative)])}
+          <mspace width="1em" />{relative}<mo>&gt;</mo>{num(0.5)}
+        </Formula>
+        <p>Расчёт и проверка целей используют физические значения. У открытых шкал есть физический минимум и гладкая шкала влияния.</p>
         <p>Результаты порядковых факторов показываются в баллах. После интегрирования возможны дробные значения.</p>
+        <details className="formula-details">
+          <summary>Опорные масштабы открытых шкал</summary>
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th scope="col">Фактор</th><th scope="col">Масштаб</th></tr></thead>
+              <tbody>{factors.map(({ name, scale, unit }) => scale !== undefined && (
+                <tr key={name}><th scope="row">{name}</th><td>{formatNumber(scale)} {unit}</td></tr>
+              ))}</tbody>
+            </table>
+          </div>
+        </details>
       </section>
       <section className="method">
         <h3>Динамика состояния</h3>
         <FactorDerivative />
-        <p>В каждом потоке перемножаются функции влияния. При наличии возмущений произведение умножается на их сумму.</p>
-        <Formula>{sub('y', 'i')}<mo>=</mo><msup>{sub('m', 'i')}{num(2)}</msup><mspace width="1em" />
-          {frac(<mrow><mi>d</mi>{sub('y', 'i')}</mrow>, <mrow><mi>d</mi><mi>t</mi></mrow>)}<mo>=</mo>
-          {mul(num(2), parens(combine('−', [sub('B', 'i'), sub('D', 'i')])))}
-        </Formula>
-        <p>Интегрирование методом Рунге–Кутты 4-го порядка с шагом до {formatNumber(integrationStep)} ед. модельного времени. Состояния ограничиваются интервалом [ε; 1].</p>
+        {directionFormula('i')}
+        <p>Направление σ определяется один раз по начальному состоянию всех факторов и первому уровню возмущений. Оно равно +1 для роста, −1 для снижения и 0 для постоянного значения на всём горизонте.</p>
+        <p>Связи и возмущения меняют мгновенную цель m* и через неё желаемый коэффициент скорости k. Фактический коэффициент κ плавно приближается к k, поэтому изменения цели распределяются во времени. Когда цель оказывается позади, фактор замедляется и продолжает движение в выбранном направлении.</p>
+        {targetFormula('i')}
+        <p>Для ограниченных шкал</p>
+        {balanceFormula('i', false)}
+        <p>Для открытых шкал</p>
+        {balanceFormula('i', true)}
+        <p>B и D — безразмерные геометрические средние отношений f(x) к f(0,5), умноженные на единицу плюс среднее нормированных возмущений соответствующего потока. При нулевых возмущениях множитель равен единице. Если при этом все факторы начинают с x = 0,5, то B = D = 1, σ = 0 и состояние равновесно.</p>
+        <p>Предел движения ℓ — нижняя граница при снижении и верхняя при росте. Для открытой шкалы предел роста равен наибольшей цели по диапазонам входов. При σ = 0 оба коэффициента скорости равны нулю.</p>
+        <p>При σ ≠ 0 коэффициент k = (1 + (a + b) / (√(a² + ε²) + √(b² + ε²))) / 2. Здесь a = σ(m* − m), b = σ(m* − ℓ), а ε — модуль начального отклонения, ограниченный {formatNumber(maxSmoothingFraction * 100)} % ширины шкалы или опорного масштаба. Оба коэффициента скорости лежат между 0 и 1.</p>
+        <p>В начале κ = k. Далее dκ/dt = (k − κ)/τ, где τ = {formatNumber(speedResponseTime)} ед. прогноза. Решатель прогнозирует состояние на полшага, вычисляет k по срединному состоянию и возмущениям, затем интегрирует κ и значение фактора на полном шаге. Шаг составляет до {formatNumber(integrationStep)} ед. прогноза и до {formatNumber(maxEquationStep, 5)} ед. времени уравнений. При неполном интервале укорачивается только последний шаг.</p>
+        <p>t — время прогноза в условных единицах, r — число единиц времени уравнений на единицу прогноза, T = {formatNumber(responseTime)} — сценарное время реакции в единицах уравнений. Производная выражена в единицах фактора на единицу прогноза. При одинаковом состоянии и воздействии темп {formatNumber(defaultModelRate)}× даёт скорость в десять раз меньше, чем 1×. Возмущения обновляются по времени прогноза.</p>
       </section>
       <section className="method">
         <h3>Внешние возмущения</h3>
-        <Formula>{sub('Fak', 'k')}{time}<mo>=</mo>{frac(
-          <mrow>{sub('v', 'k')}{time}</mrow>, <msub><mi>v</mi><mrow><mi>k</mi><mo>,</mo><mi>max</mi></mrow></msub>,
+        <Formula>{atTime('u', 'k')}<mo>=</mo>{frac(
+          atTime('v', 'k'), <msub><mi>v</mi><mrow><mi>k</mi><mo>,</mo><mi>max</mi></mrow></msub>,
         )}</Formula>
-        <p>Каждые {formatNumber(interval)} ед. модельного времени генератор независимо разыгрывает наличие каждого события. Величина зависит от среднего двух равномерных чисел из [0; 1]. Для аномальных данных среднее возводится в четвёртую степень, для канала связи и стресса — в третью. Так высокие значения встречаются реже. Число инцидентов и уровни принимают целые значения от 1 до 3 при наличии события и 0 в штатном состоянии.</p>
+        <p>v — значение возмущения Fak после перехода между опорными уровнями, v с индексом max — максимум его шкалы в генераторе, u — безразмерное значение для расчёта B и D.</p>
+        <p>Каждые {formatNumber(interval)} ед. прогноза генератор независимо разыгрывает срабатывание для каждого возмущения. Величина зависит от среднего двух равномерных чисел из [0; 1]. Для аномальных данных среднее возводится в четвёртую степень, для канала связи и стресса — в третью. Так высокие значения встречаются реже. Число инцидентов и уровни принимают целые значения от 1 до 3 при срабатывании и 0 в штатном состоянии. При округлении непрерывного возмущения также возможен ноль.</p>
+        <p>В первом интервале действует начальный уровень. В каждом следующем интервале воздействие переходит от предыдущего опорного уровня к новому за {formatNumber(interval)} ед. прогноза по весу 3θ² − 2θ³, где θ — доля полного интервала. Если горизонт заканчивается внутри интервала, переход прерывается в соответствующей точке.</p>
         <div className="table-scroll" tabIndex={0} aria-label="Параметры случайных возмущений">
           <table>
-            <thead><tr><th scope="col">Возмущение</th><th scope="col">Диапазон</th><th scope="col">Шанс</th></tr></thead>
+            <thead><tr><th scope="col">Возмущение</th><th scope="col">Диапазон</th><th scope="col">Вероятность срабатывания</th></tr></thead>
             <tbody>{disturbances.map(({ name, max: limit, unit, chance, levels }) => (
               <tr key={name}><th scope="row">{name}</th><td title={levels?.join(' / ')}>0–{limit} {unit ?? 'ур.'}</td><td>{Math.round(chance * 100)} %</td></tr>
             ))}</tbody>
           </table>
         </div>
       </section>
-      <section className="method" id="readiness">
-        <h3>Оценка готовности</h3>
-        <Formula><mi>A</mi>{time}<mo>=</mo>{frac(num(1), add(num(1), mul(
-          <mrow><mi>λ</mi>{time}</mrow>, <mrow><mi>MTTR</mi>{time}</mrow>,
-        )))}</Formula>
-        <p>Справочная оценка стационарной готовности при фиксированных на выбранном срезе λ и MTTR. На графике каждый срез даёт собственную оценку.</p>
-        <p><a href="https://www.nasa.gov/wp-content/uploads/2023/11/170508-formulas-inherent-availability-and-reliability-with-constant-failure-and-repair-rates.pdf" target="_blank" rel="noreferrer">Формулы готовности NASA</a></p>
-        <p>В модели три составляющие функциональной надёжности, для которых исходные уравнения задают динамику факторов без общей формулы свёртки.</p>
-        <ul className="aspects-list">{reliabilityAspects.map((aspect) => <li key={aspect}>{aspect}</li>)}</ul>
+      <section className="method">
+        <h3>Проверка желаемых диапазонов</h3>
+        <Formula>{sub('a', 'i')}<mo>≤</mo>{physical}<mo>≤</mo>{sub('b', 'i')}</Formula>
+        <p>Желаемые границы a и b задаются в исходных единицах фактора. На старте нужен запас с обеих сторон, кроме случая, когда исходное значение уже на физическом пределе шкалы. В процессе прогноза достижение границы ещё считается попаданием в диапазон. Первое пересечение оценивается линейной интерполяцией между последней точкой в диапазоне и первой точкой снаружи.</p>
+        <p>Временная линия соединяет последовательные точки расчёта отрезками. В нормированном режиме динамики линии выбранной группы показаны на одном графике со шкалой x от 0 до 1.</p>
+        <p>На лепестковой диаграмме {radarVertexCount} вершин, включая начало и конец прогноза. Остальные моменты распределены равномерно, значения между расчётными точками получены линейной интерполяцией. Чёрная линия соединяет значения фактора. Красный квадрат отмечает значение за границей.</p>
+        <p>Статус показывает попадание в желаемый диапазон по траектории сценария. Для оценки вероятности функционального отказа нужны конкретная функция системы, критерий её отказа, физическое время и данные о её работе.</p>
       </section>
     </div>
     <details className="formula-details">
@@ -177,6 +221,14 @@ export default function ModelFormulas() {
       <summary>Матрица причинно-следственных связей</summary>
       <p>Строка задаёт фактор, столбец — влияющую переменную. +1 усиливает поток роста, −1 усиливает поток снижения, 0 означает отсутствие прямой связи.</p>
       <Matrix />
+    </details>
+    <details className="formula-details">
+      <summary>Источники и калибровка</summary>
+      <p>Состав потоков, знаки 175 прямых связей и коэффициенты 151 функции влияния взяты из спецификации code_artifact_(0).md.</p>
+      <p>Модель Вейбулла описывает зависимость интенсивности отказов от наработки. Для независимых одинаковых компонентов модель «k из n» связывает надёжность системы с надёжностью компонентов. <a href="https://www.itl.nist.gov/div898/handbook/apr/section1/apr162.htm">NIST, модель Вейбулла</a> · <a href="https://www.itl.nist.gov/div898/handbook/apr/section1/apr184.htm">NIST, резервирование «k из n»</a></p>
+      <p>SPAR-H связывает вероятность ошибки человека с условиями выполнения задачи. В модели очереди M/M/1 среднее время в системе зависит от входной интенсивности и скорости обслуживания. CMMI задаёт порядковые уровни зрелости. <a href="https://www.nrc.gov/reading-rm/doc-collections/nuregs/contract/cr6883/cr6883.pdf#page=100">NRC, SPAR-H</a> · <a href="https://ocw.mit.edu/courses/15-763j-manufacturing-system-and-supply-chain-design-spring-2005/22f4805864deb06eee85acc1601463ba_queueing_note.pdf">MIT, теория очередей</a> · <a href="https://insights.sei.cmu.edu/documents/853/2010_005_001_15287.pdf#page=39">SEI, уровни CMMI</a></p>
+      <p>В работах о методе Раша–Ларсена аналитическое экспоненциальное обновление строится для скалярного уравнения с коэффициентами, зафиксированными на шаге. <a href="https://pubmed.ncbi.nlm.nih.gov/19237339/">Sundnes и др., 2009</a></p>
+      <p>Здесь правило выбора направления, ширина сглаживания, время реакции коэффициента скорости, геометрическое усреднение, формулы q, время реакции факторов, опорные масштабы, параметры возмущений и коэффициенты всех 151 функций заданы для сценарного расчёта. Оценка по данным реальной системы требует наблюдений.</p>
     </details>
     <div className="equations-heading">
       <h3>Уравнения факторов</h3>
@@ -193,6 +245,9 @@ export default function ModelFormulas() {
           <div className="flows" tabIndex={0} aria-label={'Уравнение фактора ' + (i + 1)}>
             {flowFormula('B', i + 1, B)}
             {flowFormula('D', i + 1, D)}
+            {balanceFormula(i + 1, factors[i].max === undefined)}
+            {targetFormula(i + 1)}
+            {directionFormula(i + 1)}
             <FactorDerivative index={i + 1} />
           </div>
           <div className="activation-list">

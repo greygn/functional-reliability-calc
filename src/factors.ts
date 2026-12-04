@@ -1,36 +1,59 @@
 type Factor = {
   name: string
   min: number
-  max: number
   unit?: string
-  openScale?: boolean
   levels?: readonly string[]
-}
+} & ({ max: number; scale?: never } | { scale: number; max?: never })
 
 export const factors: readonly Factor[] = [
-  { name: 'Плотность остаточных дефектов', min: 0, max: 20, unit: 'деф./KLOC', openScale: true },
+  { name: 'Плотность остаточных дефектов', min: 0, scale: 20, unit: 'деф./KLOC' },
   { name: 'Полнота тестирования', min: 0, max: 100, unit: '%' },
-  { name: 'Сложность кода', min: 1, max: 30, openScale: true },
+  { name: 'Сложность кода', min: 1, scale: 29 },
   { name: 'Зрелость процесса разработки', min: 1, max: 5, unit: 'CMMI', levels: ['Начальный', 'Управляемый', 'Определённый', 'Количественно управляемый', 'Оптимизируемый'] },
   { name: 'Программная отказоустойчивость', min: 1, max: 3, levels: ['Низкая', 'Средняя', 'Высокая'] },
-  { name: 'Интенсивность отказов компонентов', min: 0, max: 0.01, unit: '1/ч', openScale: true },
+  { name: 'Интенсивность отказов компонентов', min: 0, scale: 0.01, unit: '1/ч' },
   { name: 'Износ оборудования', min: 0, max: 100, unit: '%' },
   { name: 'Жёсткость условий эксплуатации', min: 1, max: 4, levels: ['Нормальные', 'Повышенные', 'Тяжёлые', 'Экстремальные'] },
   { name: 'Вид аппаратного резервирования', min: 1, max: 4, levels: ['Нет', 'Холодное', 'Тёплое', 'Горячее'] },
   { name: 'Качество электропитания', min: 1, max: 4, levels: ['Нестабильное', 'Удовлетворительное', 'Стабильное', 'Стабильное с ИБП'] },
   { name: 'Квалификация оператора', min: 1, max: 4, levels: ['Новичок', 'Базовый', 'Опытный', 'Эксперт'] },
-  { name: 'Нагрузка на оператора', min: 0, max: 120, unit: 'оп./ч', openScale: true },
+  { name: 'Нагрузка на оператора', min: 0, scale: 120, unit: 'оп./ч' },
   { name: 'Эргономика интерфейса', min: 1, max: 5, unit: 'баллы', levels: ['1', '2', '3', '4', '5'] },
   { name: 'Вероятность ошибки оператора', min: 0, max: 1, unit: 'доля' },
   { name: 'Качество регламентов и документации', min: 1, max: 4, levels: ['Отсутствуют', 'Частичные', 'Полные', 'Полные и регулярно проверяемые'] },
   { name: 'Архитектурная структура', min: 1, max: 4, levels: ['Последовательная', 'Параллельная', 'Смешанная', 'С голосованием (k из n)'] },
-  { name: 'Интенсивность нагрузки', min: 0, max: 2000, unit: 'запр./с', openScale: true },
-  { name: 'Среднее время восстановления', min: 0, max: 24, unit: 'ч', openScale: true },
+  { name: 'Интенсивность нагрузки', min: 0, scale: 2000, unit: 'запр./с' },
+  { name: 'Среднее время восстановления', min: 0, scale: 24, unit: 'ч' },
   { name: 'Доля ошибок во входных данных', min: 0, max: 100, unit: '%' },
   { name: 'Полнота диагностики', min: 0, max: 100, unit: '%' },
 ]
 
+export function factorSpan(index: number) {
+  const { scale, min, max } = factors[index]
+  return scale ?? (max - min)
+}
+
+export function relativeFactorValue(value: number, index: number) {
+  return (value - factors[index].min) / factorSpan(index)
+}
+
+export function normalizedValue(value: number, index: number) {
+  const z = relativeFactorValue(value, index)
+  // Match the linear scale through the nominal point, then approach 1 smoothly.
+  return factors[index].max === undefined && z > 0.5 ? 1 - 0.25 / z : z
+}
+
 export const factorGroups = ['ПО', 'Оборудование', 'Оператор', 'Система']
+export const factorsPerGroup = 5
+
+export function groupIndices(group: number) {
+  return Array.from({ length: factorsPerGroup }, (_, i) => group * factorsPerGroup + i)
+}
+
+export function factorUnit(index: number) {
+  const { unit, levels } = factors[index]
+  return unit ?? (levels ? 'уровень' : '')
+}
 
 export const reliabilityAspects = ['Безошибочность', 'Временна́я устойчивость', 'Устойчивость к условиям']
 export const factorAspects = [0, 0, 0, 0, 2, 1, 1, 2, 1, 2, 0, 2, 0, 0, 0, 1, 2, 1, 0, 1]

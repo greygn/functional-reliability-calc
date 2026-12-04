@@ -1,162 +1,210 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
-import { factors } from './factors'
-import { formatFixed, formatNumber } from './format'
+import CanvasPlot from './CanvasPlot'
+import { factorColor } from './chartColors'
+import { factorGroups, factors, factorSpan, factorUnit, groupIndices, normalizedValue } from './factors'
+import { formatNumber, formatTimeTicks } from './format'
 import type { Point } from './model'
 
-function axis(values: number[], percentage: boolean) {
+const plotInsetX = 4
+const plotInsetY = 6
+const tickFractions = [0, 0.25, 0.5, 0.75, 1]
+
+function axis(values: number[], factorIndex: number) {
   const min = Math.min(...values)
   const max = Math.max(...values)
-  const spread = Math.max(max - min, max * 0.012, 0.00001)
-  const rough = spread / 3
+  const factor = factors[factorIndex]
+  const spread = Math.max(max - min, max * 0.02, min === max ? factorSpan(factorIndex) * 0.0001 : 0, Number.MIN_VALUE * 16)
+  const rough = spread / 4
   const magnitude = 10 ** Math.floor(Math.log10(rough))
   const step = ([1, 2, 2.5, 5, 10].find((value) => value * magnitude >= rough) ?? 10) * magnitude
-  const bottom = Math.max(0, Math.floor((min - 0.08 * spread) / step) * step)
-  const top = Math.min(percentage ? 100 : Infinity, Math.ceil((max + 0.08 * spread) / step) * step)
-  return { bottom, top, digits: Math.min(8, Math.max(0, 1 - Math.floor(Math.log10(step)))) }
+  const bottom = Math.max(factor.min, Math.floor((min - 0.08 * spread) / step) * step)
+  const top = Math.min(factor.max ?? Number.MAX_VALUE, Math.ceil((max + 0.08 * spread) / step) * step)
+  const digits = Math.min(8, Math.max(0, 2 - Math.floor(Math.log10((top - bottom) / 4))))
+  return { bottom, top, digits }
 }
 
-export default function TrendChart({ points }: { points: Point[] }) {
-  const [series, setSeries] = useState('availability')
-  const [active, setActive] = useState<number | null>(null)
-  const canvas = useRef<HTMLCanvasElement>(null)
-  const isAvailability = series === 'availability'
-  const factor = factors[Number(series)]
-  const unit = isAvailability ? '%' : factor.unit ?? (factor.levels ? 'балл' : '')
-  const values = useMemo(() => points.map((point) => (
-    isAvailability ? point.availability * 100 : point.values[Number(series)]
-  )), [isAvailability, points, series])
-  const { bottom, top, digits } = axis(values, isAvailability)
-  const horizon = points.at(-1)!.time
-  const mark = active === null ? null : Math.min(active, points.length - 1)
-  const yScale = (value: number) => (top - value) / (top - bottom)
+type PlotProps = {
+  points: Point[]
+  indices: number[]
+  normalized: boolean
+  mark: number
+  showCursor: boolean
+  onPointChange: (point: number | null) => void
+}
 
-  useEffect(() => {
-    const element = canvas.current!
-    const context = element.getContext('2d')
-    if (!context) return
-    const plot = context
+function plotValue(point: Point, index: number, normalized: boolean) {
+  const value = point.values[index]
+  return normalized ? normalizedValue(value, index) : value
+}
 
-    function draw() {
-      const { width, height } = element.getBoundingClientRect()
-      if (!width || !height) return
-      const density = window.devicePixelRatio || 1
-      element.width = Math.round(width * density)
-      element.height = Math.round(height * density)
-      plot.setTransform(density, 0, 0, density, 0, 0)
-      const x = (index: number) => 2 + points[index].time / horizon * (width - 4)
-      const y = (index: number) => 4 + (top - values[index]) / (top - bottom) * (height - 8)
+function TrendPlot({ points, indices, normalized, mark, showCursor, onPointChange }: PlotProps) {
+  const lines = indices.map((index) => ({
+    color: factorColor(index),
+    values: points.map((point) => plotValue(point, index, normalized)),
+  }))
+  const { bottom, top, digits } = normalized ? { bottom: 0, top: 1, digits: 2 } : axis(lines[0].values, indices[0])
+  const last = points.length - 1
+  const horizon = points[last].time
+  const timeTicks = tickFractions.map((fraction) => formatNumber(horizon * fraction, 5))
+  const label = indices.length === 1 ? `График «${factors[indices[0]].name}»` : 'Общий график нормированных факторов'
 
+  function draw(plot: CanvasRenderingContext2D, width: number, height: number) {
+    const plotWidth = width - 2 * plotInsetX
+    const plotHeight = height - 2 * plotInsetY
+    const x = points.map(({ time }) => plotInsetX + time / horizon * plotWidth)
+    const y = (value: number) => plotInsetY + (top - value) / (top - bottom) * plotHeight
+
+    plot.beginPath()
+    for (const fraction of tickFractions) {
+      const gridY = plotInsetY + fraction * plotHeight
+      const gridX = plotInsetX + fraction * plotWidth
+      plot.moveTo(plotInsetX, gridY)
+      plot.lineTo(width - plotInsetX, gridY)
+      plot.moveTo(gridX, plotInsetY)
+      plot.lineTo(gridX, height - plotInsetY)
+    }
+    plot.strokeStyle = '#dedede'
+    plot.lineWidth = 1
+    plot.stroke()
+    plot.beginPath()
+    plot.moveTo(plotInsetX, plotInsetY)
+    plot.lineTo(plotInsetX, height - plotInsetY)
+    plot.lineTo(width - plotInsetX, height - plotInsetY)
+    plot.strokeStyle = '#979797'
+    plot.stroke()
+
+    for (const { color, values } of lines) {
       plot.beginPath()
-      for (let i = 0; i <= 4; i++) {
-        const gridY = 4 + (height - 8) * i / 4
-        plot.moveTo(0, gridY)
-        plot.lineTo(width, gridY)
-        if (i < 1) continue
-        const gridX = 2 + (width - 4) * i / 4
-        plot.moveTo(gridX, 4)
-        plot.lineTo(gridX, height - 4)
-      }
-      plot.strokeStyle = '#dedede'
-      plot.lineWidth = 1
-      plot.stroke()
-
-      plot.beginPath()
-      points.forEach((_, i) => i === 0 ? plot.moveTo(x(i), y(i)) : plot.lineTo(x(i), y(i)))
+      plot.moveTo(x[0], y(values[0]))
+      for (let i = 1; i < points.length; i++) plot.lineTo(x[i], y(values[i]))
+      plot.strokeStyle = color
+      plot.lineWidth = 2.25
       plot.lineJoin = 'round'
       plot.lineCap = 'round'
-      plot.strokeStyle = '#151515'
-      plot.lineWidth = 2
       plot.stroke()
-
-      const selected = mark ?? points.length - 1
-      if (mark !== null) {
-        plot.beginPath()
-        plot.setLineDash([4, 3])
-        plot.moveTo(x(mark), 4)
-        plot.lineTo(x(mark), height - 4)
-        plot.strokeStyle = '#7a7a7a'
-        plot.lineWidth = 1
-        plot.stroke()
-        plot.setLineDash([])
-      }
-      plot.beginPath()
-      plot.arc(x(selected), y(selected), 3.2, 0, Math.PI * 2)
-      plot.fillStyle = '#151515'
-      plot.fill()
     }
 
-    const observer = new ResizeObserver(draw)
-    observer.observe(element)
-    draw()
-    return () => observer.disconnect()
-  }, [bottom, horizon, mark, points, top, values])
+    if (showCursor) {
+      plot.beginPath()
+      plot.moveTo(x[mark], plotInsetY)
+      plot.lineTo(x[mark], height - plotInsetY)
+      plot.strokeStyle = '#979797'
+      plot.lineWidth = 1
+      plot.setLineDash([3, 3])
+      plot.stroke()
+    }
+    for (const { color, values } of lines) {
+      plot.beginPath()
+      plot.arc(x[mark], y(values[mark]), 3, 0, Math.PI * 2)
+      plot.fillStyle = color
+      plot.fill()
+    }
+  }
 
   function pointAtPointer(event: PointerEvent<HTMLDivElement>) {
     const { left, width } = event.currentTarget.getBoundingClientRect()
-    const time = (event.clientX - left) / width * horizon
+    const plotWidth = width - 2 * plotInsetX
+    if (plotWidth <= 0) return
+    const time = (event.clientX - left - plotInsetX) / plotWidth * horizon
     const nearest = points.reduce((best, point, index) => (
       Math.abs(point.time - time) < Math.abs(points[best].time - time) ? index : best
     ), 0)
-    setActive(nearest)
+    onPointChange(nearest)
   }
 
   function moveMarker(event: KeyboardEvent<HTMLDivElement>) {
-    const last = points.length - 1
     switch (event.key) {
-      case 'ArrowLeft':
-        setActive(Math.max(0, (mark ?? last) - 1))
-        break
-      case 'ArrowRight':
-        setActive(Math.min(last, (mark ?? 0) + 1))
-        break
-      case 'Home':
-        setActive(0)
-        break
-      case 'End':
-        setActive(last)
-        break
-      default:
-        return
+      case 'ArrowLeft': onPointChange(Math.max(0, mark - 1)); break
+      case 'ArrowRight': onPointChange(Math.min(last, (showCursor ? mark : 0) + 1)); break
+      case 'Home': onPointChange(0); break
+      case 'End': onPointChange(last); break
+      default: return
     }
     event.preventDefault()
   }
 
-  const index = mark ?? points.length - 1
-  const current = values[index]
+  return <div className="chart">
+    <div className="chart-y" style={{ marginBlock: plotInsetY }} aria-hidden="true">
+      {tickFractions.map((fraction) => (
+        <span key={fraction} style={{ top: `${100 * fraction}%` }}>
+          {formatNumber(bottom + (top - bottom) * (1 - fraction), digits)}
+        </span>
+      ))}
+    </div>
+    <div className="chart-plot" tabIndex={0} onPointerMove={pointAtPointer} onPointerLeave={() => onPointChange(null)}
+      onKeyDown={moveMarker} onBlur={() => onPointChange(null)}
+      aria-label={`${label}. Для просмотра точек используйте клавиши со стрелками.`}>
+      <CanvasPlot className="trend-canvas" draw={draw} />
+    </div>
+    <div className="chart-x" style={{ marginInline: plotInsetX }} aria-hidden="true">
+      {tickFractions.map((fraction, i) => (
+        <span key={fraction} style={{ left: `${100 * fraction}%` }}>{timeTicks[i]}</span>
+      ))}
+    </div>
+  </div>
+}
 
-  return <section className="trend" aria-labelledby="trend-heading">
-    <div className="trend-header">
-      <h3 id="trend-heading">Динамика</h3>
-      <select aria-label="Показатель на графике" value={series} onChange={(event) => {
-        setSeries(event.target.value)
+export default function TrendChart({ points }: { points: Point[] }) {
+  const [selected, setSelected] = useState('group-0')
+  const [normalized, setNormalized] = useState(false)
+  const [hidden, setHidden] = useState<number[]>([])
+  const [active, setActive] = useState<number | null>(null)
+  const isGroup = selected.startsWith('group-')
+  const indices = isGroup ? groupIndices(Number(selected.slice(6))) : [Number(selected)]
+  const visible = indices.filter((index) => !hidden.includes(index))
+  const last = points.length - 1
+  const mark = active === null ? last : Math.min(active, last)
+  const selectedPoint = points[mark]
+  const timeLabel = formatTimeTicks(points.slice(Math.max(0, mark - 1), mark + 1).map(({ time }) => time), 6).at(-1)
+  const plotProps = { points, mark, showCursor: active !== null, onPointChange: setActive }
+
+  return <div className={isGroup && !normalized ? 'trend trend-group' : 'trend'}>
+    <div className="trend-controls">
+      <select aria-label="Группа или фактор на графике" value={selected} onChange={(event) => {
+        setSelected(event.target.value)
         setActive(null)
       }}>
-        <option value="availability">Оценка готовности</option>
-        {factors.map(({ name }, i) => <option key={name} value={i}>m{i + 1} · {name}</option>)}
+        <optgroup label="Группы факторов">{factorGroups.map((name, i) => (
+          <option key={name} value={`group-${i}`}>Группа «{name}»</option>
+        ))}</optgroup>
+        <optgroup label="Отдельные факторы">{factors.map(({ name }, i) => (
+          <option key={name} value={i}>m{i + 1} · {name}</option>
+        ))}</optgroup>
       </select>
-    </div>
-    <div className="chart">
-      <div className="chart-y" aria-hidden="true">
-        {Array.from({ length: 5 }, (_, i) => (
-          <span key={i}>{formatNumber(top - (top - bottom) * i / 4, digits)}</span>
-        ))}
-      </div>
-      <div className="chart-plot" tabIndex={0} onPointerMove={pointAtPointer} onPointerLeave={() => setActive(null)}
-        onKeyDown={moveMarker} onBlur={() => setActive(null)} aria-label="График. Для просмотра точек используйте клавиши со стрелками.">
-        <canvas ref={canvas} aria-hidden="true" />
-        {mark !== null && <span className="chart-tooltip" aria-hidden="true" style={{
-          left: `${Math.min(80, Math.max(20, points[mark].time / horizon * 100))}%`,
-          top: `${Math.min(73, Math.max(4, yScale(current) * 100 - 18))}%`,
-        }}>{formatNumber(current, isAvailability ? 4 : 6)} {unit}</span>}
-      </div>
-      <div className="chart-x" aria-hidden="true">
-        {Array.from({ length: 5 }, (_, i) => <span key={i}>{formatNumber(horizon * i / 4)}</span>)}
-      </div>
+      <label className="trend-scale">
+        <span>Шкала Y</span>
+        <select value={normalized ? 'normalized' : 'physical'} onChange={(event) => setNormalized(event.target.value === 'normalized')}>
+          <option value="physical">Исходные единицы</option>
+          <option value="normalized">Нормированная (0–1)</option>
+        </select>
+      </label>
     </div>
     <div className="chart-caption">
-      <span>Модельное время</span>
-      <output aria-live="polite">t = {formatNumber(points[index].time)} · {isAvailability ? formatFixed(current, 3) : formatNumber(current, 6)} {unit}</output>
+      <span className="axis-title">X · Время прогноза, ед.</span>
+      <span className="result-time">t = {timeLabel}</span>
     </div>
-  </section>
+    {normalized && visible.length > 0 && <TrendPlot {...plotProps} indices={visible} normalized />}
+    <ul className="trend-series" aria-label="Графики факторов и значения в выбранный момент">
+      {indices.map((factorIndex) => {
+        const checked = !hidden.includes(factorIndex)
+        const color = factorColor(factorIndex)
+        const unit = normalized ? '' : factorUnit(factorIndex)
+        const value = plotValue(selectedPoint, factorIndex, normalized)
+        return <li key={factorIndex}>
+          <div className="trend-series-heading">
+            <label>
+              <input type="checkbox" checked={checked} style={{ accentColor: color }} onChange={() => {
+                setHidden((previous) => checked ? [...previous, factorIndex] : previous.filter((index) => index !== factorIndex))
+              }} />
+              <span className="trend-swatch" aria-hidden="true" style={{ borderTopColor: color }} />
+              <span>m{factorIndex + 1} · {factors[factorIndex].name}{unit && `, ${unit}`}</span>
+            </label>
+            {checked && <strong>{formatNumber(value, 8)}{unit && ` ${unit}`}</strong>}
+          </div>
+          {checked && !normalized && <TrendPlot {...plotProps} indices={[factorIndex]} normalized={false} />}
+        </li>
+      })}
+    </ul>
+  </div>
 }

@@ -1,67 +1,54 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { disturbances, factorAspects, factorGroups, factors, presets, reliabilityAspects } from './factors'
-import { formatFixed, formatNumber, parseDecimal } from './format'
-import { createScenario, defaultHorizon, epsilon, interval, maxHorizon, minHorizon, scenarioLength, simulate } from './model'
+import { disturbances, factorGroups, factors, factorsPerGroup, groupIndices, presets } from './factors'
+import { formatNumber, formatTimeTicks, parseDecimal } from './format'
+import { startRangeViolation, suggestedTarget, suggestedTargets, summarizeForecast } from './forecast'
+import type { FactorForecast, Range } from './forecast'
+import { createScenario, defaultHorizon, defaultModelRate, maxHorizon, minHorizon, modelRates, scenarioLength, scenarioTime, simulate } from './model'
 import type { Point } from './model'
+import ForecastResults from './ForecastResults'
 import ModelFormulas, { FactorDerivative } from './ModelFormulas'
 import TrendChart from './TrendChart'
 import './App.css'
 
 type Run = {
   values: number[]
+  targets: Range[]
   horizon: number
+  rate: number
   scenario: number[][]
   points: Point[]
+  forecasts: FactorForecast[]
 }
 
 const inputText = (value: number) => String(value).replace('.', ',')
-const signed = (value: number) => (value >= 0 ? '+' : '−') + formatFixed(Math.abs(value), 3)
+const targetInput = ({ min, max }: Range) => ({
+  min: inputText(min), max: inputText(max), suggested: true,
+})
+const targetInputs = (targets: Range[]) => targets.map(targetInput)
+const initialTargets = suggestedTargets(presets[0].values)
 
-function runModel(values: number[], horizon: number, scenario: number[][]): Run {
-  return { values, horizon, scenario, points: simulate(values, horizon, scenario) }
+function runModel(values: number[], targets: Range[], horizon: number, scenario: number[][], rate: number): Run {
+  const points = simulate(values, horizon, scenario, rate)
+  return { values, targets, horizon, scenario, rate, points, forecasts: summarizeForecast(points, targets) }
 }
 
-function FactorResults({ run }: { run: Run }) {
-  const first = run.points[0]
-  const last = run.points.at(-1)!
-  return <details className="factor-results">
-    <summary>Результаты по всем факторам</summary>
-    <p>Начальное состояние после нормировки и итог на момент t = {formatNumber(run.horizon)}.</p>
-    <div className="table-scroll" tabIndex={0} aria-label="Результаты по факторам">
-      <table>
-        <thead><tr><th scope="col">Фактор</th><th scope="col">Составляющая</th><th scope="col">Ввод</th><th scope="col">Начало</th><th scope="col">Итог</th><th scope="col">Шкала</th></tr></thead>
-        <tbody>{factors.map(({ name, unit, levels }, i) => <tr key={name}>
-          <th scope="row"><span className="math-index">m<sub>{i + 1}</sub></span> {name}</th>
-          <td>{reliabilityAspects[factorAspects[i]]}</td>
-          <td>{formatNumber(run.values[i], 8)}</td>
-          <td>{formatNumber(first.values[i], 8)}</td>
-          <td>{formatNumber(last.values[i], 8)}</td>
-          <td>{unit ?? (levels ? 'уровень' : '—')}</td>
-        </tr>)}</tbody>
-      </table>
-    </div>
-  </details>
-}
-
-function DisturbancePanel({ run, onRegenerate }: { run: Run; onRegenerate: () => void }) {
+function DisturbancePanel({ run }: { run: Run }) {
   const [segment, setSegment] = useState(0)
   const segmentCount = scenarioLength(run.horizon)
   const currentSegment = Math.min(segment, segmentCount - 1)
   const inputs = run.scenario[currentSegment]
+  const timeLabels = formatTimeTicks([...Array.from({ length: segmentCount }, (_, i) => scenarioTime(i)), run.horizon])
   return <section className="panel shocks-panel" aria-labelledby="shocks-heading">
     <div className="panel-header">
-      <div><h2 id="shocks-heading">Возмущения</h2><p>Внешние входы генерируются случайно.</p></div>
-      <button type="button" className="button button-outline" onClick={onRegenerate}>
-        <span aria-hidden="true" className="refresh-icon">⟳</span> Новый сценарий
-      </button>
+      <div><h2 id="shocks-heading">Возмущения</h2><p>Опорные значения случайного сценария. После первого интервала воздействие плавно меняется от предыдущего уровня к новому.</p></div>
     </div>
     <div className="shocks-content">
       <div className="shocks-time">
-        <label htmlFor="shock-interval">Интервал модельного времени</label>
+          <label htmlFor="shock-interval">Интервал прогноза</label>
         <select id="shock-interval" value={currentSegment} onChange={(event) => setSegment(Number(event.target.value))}>
           {Array.from({ length: segmentCount }, (_, i) => (
-            <option key={i} value={i}>{formatNumber(i * interval)}–{formatNumber(Math.min((i + 1) * interval, run.horizon))}</option>
+            <option key={i} value={i}>{timeLabels[i]}–{timeLabels[i + 1]}</option>
           ))}
         </select>
       </div>
@@ -78,26 +65,26 @@ function DisturbancePanel({ run, onRegenerate }: { run: Run; onRegenerate: () =>
   </section>
 }
 
-function SummaryPanel({ run, pending }: { run: Run; pending: boolean }) {
-  const start = run.points[0]
-  const end = run.points.at(-1)!
-  return <section className="panel result-panel" aria-labelledby="result-heading">
+function SummaryPanel({ run, pending, onRegenerate }: { run: Run; pending: boolean; onRegenerate: () => void }) {
+  const breaches = run.forecasts.filter(({ firstBreach }) => firstBreach !== null).length
+  return <section className="panel result-panel" id="dynamics" aria-labelledby="result-heading">
     <div className="panel-header">
-      <h2 id="result-heading">Результат</h2>
-      <span className="result-time">t = {formatNumber(end.time)}</span>
+      <div>
+        <h2 id="result-heading">Динамика факторов</h2>
+        <p>Темп расчёта {formatNumber(run.rate)}×. В одном сценарии каждый фактор только растёт, только снижается или остаётся постоянным.</p>
+      </div>
+      <div className="result-links"><a href="#forecast">Диаграммы</a><a href="#factor-values">Значения</a></div>
     </div>
     <div className="result-content">
-      <div className="metric-title">Оценка готовности <a href="#readiness">Формула</a></div>
-      <div className="metric-line" aria-live="polite">
-        <strong className="metric">{formatFixed(end.availability * 100, 3)}<span> %</span></strong>
-        <span className="metric-delta">{signed((end.availability - start.availability) * 100)} п. п.</span>
+      <div className="scenario-actions">
+        <p className={breaches ? 'forecast-status breach-text' : 'forecast-status'} role="status">
+          {breaches ? `Выход из желаемого диапазона у ${breaches} из ${factors.length} факторов` : 'Все факторы в желаемых диапазонах на всём горизонте'}
+        </p>
+        <button type="button" className="button button-outline" onClick={onRegenerate}>
+          <span aria-hidden="true" className="refresh-icon">⟳</span> Новый сценарий
+        </button>
       </div>
-      <p className="metric-start">В начале {formatFixed(start.availability * 100, 3)} %</p>
       {pending && <p className="pending" role="status">Показан последний расчёт. Примените изменения кнопкой «Рассчитать».</p>}
-      <div className="mini-metrics">
-        <div><span>Интенсивность отказов</span><strong>{formatNumber(end.values[5], 6)} <small>1/ч</small></strong></div>
-        <div><span>Восстановление · MTTR</span><strong>{formatNumber(end.values[17], 2)} <small>ч</small></strong></div>
-      </div>
       <TrendChart points={run.points} />
     </div>
   </section>
@@ -105,13 +92,18 @@ function SummaryPanel({ run, pending }: { run: Run; pending: boolean }) {
 
 export default function App() {
   const [draft, setDraft] = useState(() => presets[0].values.map(inputText))
+  const [targetDraft, setTargetDraft] = useState(() => targetInputs(initialTargets))
   const [horizon, setHorizon] = useState(inputText(defaultHorizon))
-  const [run, setRun] = useState(() => runModel(presets[0].values, defaultHorizon, createScenario()))
+  const [rate, setRate] = useState(defaultModelRate)
+  const [run, setRun] = useState(() => runModel(presets[0].values, initialTargets, defaultHorizon, createScenario(), defaultModelRate))
   const [group, setGroup] = useState(0)
-  const [error, setError] = useState<{ index: number; message: string } | null>(null)
+  const [editor, setEditor] = useState<'initial' | 'target'>('initial')
+  const [error, setError] = useState<{ field: string; message: string } | null>(null)
 
   const activePreset = presets.findIndex(({ values }) => values.every((value, i) => value === parseDecimal(draft[i])))
-  const pending = parseDecimal(horizon) !== run.horizon || run.values.some((value, i) => value !== parseDecimal(draft[i]))
+  const pending = rate !== run.rate || parseDecimal(horizon) !== run.horizon
+    || run.values.some((value, i) => value !== parseDecimal(draft[i]))
+    || run.targets.some(({ min, max }, i) => min !== parseDecimal(targetDraft[i].min) || max !== parseDecimal(targetDraft[i].max))
 
   function inferHorizon() {
     const time = parseDecimal(horizon)
@@ -121,41 +113,104 @@ export default function App() {
   function choosePreset(index: number) {
     const values = presets[index].values
     const time = inferHorizon() ?? run.horizon
+    const suggested = targetInputs(suggestedTargets(values))
+    const nextTargets = targetDraft.map((target, i) => target.suggested ? suggested[i] : target)
     setDraft(values.map(inputText))
     setHorizon(inputText(time))
-    setError(null)
-    setRun(runModel(values, time, run.scenario))
+    setTargetDraft(nextTargets)
+    applyForecast(values, nextTargets, time, 'target')
+  }
+
+  function clearFactorError(index: number) {
+    if (error?.field === `factor-${index}` || error?.field === `target-min-${index}` || error?.field === `target-max-${index}`) {
+      setError(null)
+    }
   }
 
   function updateFactor(index: number, value: string) {
     setDraft(draft.map((entry, i) => i === index ? value : entry))
-    if (error?.index === index) setError(null)
+    const parsed = parseDecimal(value)
+    if (targetDraft[index].suggested && inScale(parsed, index)) {
+      const target = targetInput(suggestedTarget(parsed, index))
+      setTargetDraft(targetDraft.map((entry, i) => i === index ? target : entry))
+    }
+    clearFactorError(index)
+  }
+
+  function updateTarget(index: number, bound: keyof Range, value: string) {
+    setTargetDraft(targetDraft.map((range, i) => i === index ? { ...range, [bound]: value, suggested: false } : range))
+    clearFactorError(index)
+  }
+
+  function showError(field: string, message: string, index?: number, mode: typeof editor = 'initial') {
+    setError({ field, message })
+    if (index !== undefined) {
+      setGroup(Math.floor(index / factorsPerGroup))
+      setEditor(mode)
+    }
+    requestAnimationFrame(() => document.getElementById(field)?.focus())
+  }
+
+  function showStartRangeError(index: number, value: number, bound: keyof Range, mode: typeof editor) {
+    const field = mode === 'initial' ? `factor-${index}` : `target-${bound}-${index}`
+    const requirement = bound === 'min' ? 'нижняя граница должна быть ниже' : 'верхняя граница должна быть выше'
+    showError(field, `«${factors[index].name}» — ${requirement} исходного значения ${formatNumber(value, 8)}.`, index, mode)
+  }
+
+  function inScale(value: number, i: number) {
+    const { min, max } = factors[i]
+    return Number.isFinite(value) && value >= min && (max === undefined || value <= max)
+  }
+
+  function scaleText(i: number) {
+    const { min, max } = factors[i]
+    return max === undefined ? `от ${formatNumber(min)}` : `от ${formatNumber(min)} до ${formatNumber(max, 8)}`
   }
 
   function calculate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const values = draft.map(parseDecimal)
     const invalid = values.findIndex((value, i) => {
-      const { min, max, openScale, levels } = factors[i]
-      return !Number.isFinite(value) || value < min || (!openScale && value > max) || Boolean(levels && !Number.isInteger(value))
+      return !inScale(value, i) || Boolean(factors[i].levels && !Number.isInteger(value))
     })
     if (invalid !== -1) {
-      const { name, min, max, openScale } = factors[invalid]
-      const range = openScale ? `от ${formatNumber(min)}` : `от ${formatNumber(min)} до ${formatNumber(max, 6)}`
-      setError({ index: invalid, message: `«${name}» — введите число ${range}.` })
-      setGroup(Math.floor(invalid / 5))
-      requestAnimationFrame(() => document.getElementById(`factor-${invalid}`)?.focus())
+      showError(`factor-${invalid}`, `«${factors[invalid].name}» — введите число ${scaleText(invalid)}.`, invalid)
       return
     }
 
-    const time = inferHorizon()
+    applyForecast(values, targetDraft, inferHorizon(), editor)
+  }
+
+  function applyForecast(values: number[], inputs: typeof targetDraft, time: number | null, mode: typeof editor) {
+    const targets = inputs.map(({ min, max }) => ({ min: parseDecimal(min), max: parseDecimal(max) }))
+    const invalidTarget = targets.findIndex(({ min, max }, i) => !inScale(min, i) || !inScale(max, i) || min >= max)
+    if (invalidTarget !== -1) {
+      const { min, max } = targets[invalidTarget]
+      const name = factors[invalidTarget].name
+      const badMin = !inScale(min, invalidTarget)
+      const badMax = !inScale(max, invalidTarget)
+      const bound = badMin ? 'min' : 'max'
+      const message = badMin || badMax
+        ? `«${name}» — укажите границы ${scaleText(invalidTarget)}.`
+        : `«${name}» — верхняя граница должна быть выше нижней.`
+      showError(`target-${bound}-${invalidTarget}`, message, invalidTarget, 'target')
+      return
+    }
+
+    for (const [i, value] of values.entries()) {
+      const bound = startRangeViolation(value, targets[i], i)
+      if (bound !== null) {
+        showStartRangeError(i, value, bound, mode)
+        return
+      }
+    }
+
     if (time === null) {
-      setError({ index: -1, message: `Укажите время расчёта от ${formatNumber(minHorizon)} до ${formatNumber(maxHorizon)}.` })
-      document.getElementById('horizon')?.focus()
+      showError('horizon', `Укажите время расчёта от ${formatNumber(minHorizon)} до ${formatNumber(maxHorizon)}.`)
       return
     }
     setError(null)
-    setRun(runModel(values, time, run.scenario))
+    setRun(runModel(values, targets, time, run.scenario, rate))
   }
 
   return (
@@ -164,7 +219,8 @@ export default function App() {
         <div className="intro-text">
           <h1 id="page-title">Функциональная<br className="title-break" /> надёжность</h1>
           <div className="intro-meta">
-            <p>Калькулятор для информационных систем</p>
+            <p>Сценарный прогноз факторов информационной системы и проверка желаемых диапазонов</p>
+            <a href="#dynamics">График динамики</a>
             <a href="#formulas">Формулы модели</a>
           </div>
         </div>
@@ -175,64 +231,97 @@ export default function App() {
       <div className="workspace">
         <form className="panel input-panel" noValidate onSubmit={calculate} aria-labelledby="inputs-heading">
           <div className="panel-header">
-            <div><h2 id="inputs-heading">Исходные факторы</h2><p>Выберите пресет или измените значения вручную.</p></div>
+            <h2 id="inputs-heading">Параметры прогноза</h2>
           </div>
-          <div className="presets" role="group" aria-label="Пресеты">
+          <div className="editor-modes" role="group" aria-label="Что редактировать">
+            <button type="button" className="preset" onClick={() => setEditor('initial')}
+              aria-pressed={editor === 'initial'} aria-controls="factor-fields">Исходные значения</button>
+            <button type="button" className="preset" onClick={() => setEditor('target')}
+              aria-pressed={editor === 'target'} aria-controls="factor-fields">Желаемые диапазоны</button>
+          </div>
+          {editor === 'initial' ? <div className="presets" role="group" aria-label="Пресеты">
             {presets.map(({ name }, i) => <button className="preset" type="button" key={name}
               aria-pressed={activePreset === i} onClick={() => choosePreset(i)}>{name}</button>)}
-          </div>
+          </div> : <div className="target-help">
+            <p>Задайте диапазон с запасом от исходного значения. На физическом пределе шкалы граница может совпадать с ним.</p>
+            <button type="button" className="preset" onClick={() => {
+              const values = draft.map((entry, i) => {
+                const value = parseDecimal(entry)
+                return inScale(value, i) ? value : run.values[i]
+              })
+              setTargetDraft(targetInputs(suggestedTargets(values)))
+              setError(null)
+            }}>Вернуть базовые</button>
+          </div>}
           <div className="factor-groups" role="group" aria-label="Группы факторов">
             {factorGroups.map((name, i) => <button type="button" key={name} onClick={() => setGroup(i)}
               aria-pressed={group === i} aria-controls="factor-fields">{name}</button>)}
           </div>
           <div id="factor-fields" className="factor-fields">
-            {factors.slice(group * 5, group * 5 + 5).map(({ name, min, max, unit, levels, openScale }, localIndex) => {
-              const i = group * 5 + localIndex
-              const invalid = error?.index === i
-              const hint = levels ? (unit ?? 'уровень') : openScale
-                ? `${formatNumber(min)}…∞${unit ? ` ${unit}` : ''} · модель до ${formatNumber(max, 6)}`
+            {groupIndices(group).map((i) => {
+              const { name, min, max, unit, levels } = factors[i]
+              const initialId = `factor-${i}`
+              const invalid = error?.field === initialId
+              const hint = levels ? `${unit ?? 'уровни'} · ${min}–${max}` : max === undefined
+                ? `от ${formatNumber(min)}${unit ? ` ${unit}` : ''}`
                 : `${formatNumber(min)}–${formatNumber(max, 6)}${unit ? ` ${unit}` : ''}`
-              return <div className="factor-field" key={i}>
+              return <div className={editor === 'target' ? 'factor-field factor-field-target' : 'factor-field'} key={i}>
                 <span className="math-index factor-index" aria-hidden="true">m<sub>{i + 1}</sub></span>
                 <div className="field-caption">
-                  <label htmlFor={`factor-${i}`}>{name}</label>
-                  <small id={`hint-${i}`}>{hint}</small>
+                  {editor === 'initial' ? <label htmlFor={initialId}>{name}</label> : name}
+                  <small id={`hint-${i}`}>{hint}{editor === 'target' && <> · Исходное значение {draft[i] || '—'}</>}</small>
                 </div>
-                {levels
-                  ? <select id={`factor-${i}`} aria-invalid={invalid} aria-describedby={`hint-${i}`}
+                {editor === 'target' ? (['min', 'max'] as const).map((bound) => {
+                  const id = `target-${bound}-${i}`
+                  const invalid = error?.field === id
+                  const title = bound === 'min' ? 'От' : 'До'
+                  return <label className="target-bound" key={bound}>
+                    <span>{title}</span>
+                    <input id={id} type="text" inputMode="decimal" aria-label={`${title} — ${name}`}
+                      aria-invalid={invalid} aria-describedby={invalid ? `hint-${i} input-error` : `hint-${i}`}
+                      value={targetDraft[i][bound]} onChange={(event) => updateTarget(i, bound, event.target.value)} />
+                  </label>
+                }) : levels
+                  ? <select id={initialId} aria-invalid={invalid} aria-describedby={invalid ? `hint-${i} input-error` : `hint-${i}`}
                     title={levels[Number(draft[i]) - min]}
                     value={draft[i]} onChange={(event) => updateFactor(i, event.target.value)}>
                     {levels.map((level, j) => <option key={level} value={min + j}>
                       {unit === 'CMMI' ? `${min + j} · ${level}` : level}
                     </option>)}
                   </select>
-                  : <input id={`factor-${i}`} inputMode="decimal" type="text" aria-invalid={invalid}
+                  : <input id={initialId} inputMode="decimal" type="text" aria-invalid={invalid}
                     aria-describedby={invalid ? `hint-${i} input-error` : `hint-${i}`}
                     value={draft[i]} onChange={(event) => updateFactor(i, event.target.value)} />}
               </div>
             })}
           </div>
           {error && <p id="input-error" className="input-error" role="alert">{error.message}</p>}
+          <div className="model-rate">
+            <label htmlFor="model-rate">Темп модели</label>
+            <select id="model-rate" value={rate} onChange={(event) => setRate(Number(event.target.value))}>
+              {modelRates.map((value) => <option value={value} key={value}>
+                {formatNumber(value)}× · {value === 1 ? 'Базовый' : 'Замедленный'}
+              </option>)}
+            </select>
+          </div>
           <div className="form-footer">
             <div className="field-caption">
               <label htmlFor="horizon">Горизонт расчёта</label>
-              <small id="horizon-hint">{formatNumber(minHorizon)}–{formatNumber(maxHorizon)} ед. модельного времени</small>
+              <small id="horizon-hint">{formatNumber(minHorizon)}–{formatNumber(maxHorizon)} ед. прогноза</small>
             </div>
-            <input id="horizon" type="text" inputMode="decimal" value={horizon} aria-invalid={error?.index === -1}
-              aria-describedby={error?.index === -1 ? 'horizon-hint input-error' : 'horizon-hint'}
+            <input id="horizon" type="text" inputMode="decimal" value={horizon} aria-invalid={error?.field === 'horizon'}
+              aria-describedby={error?.field === 'horizon' ? 'horizon-hint input-error' : 'horizon-hint'}
               onChange={(event) => {
                 setHorizon(event.target.value)
-                if (error?.index === -1) setError(null)
+                if (error?.field === 'horizon') setError(null)
               }} />
             <button className="button button-primary" type="submit">Рассчитать</button>
           </div>
-          {run.values.some((value, i) => value > factors[i].max ||
-            value < factors[i].min + epsilon * (factors[i].max - factors[i].min))
-          && <p className="clip-note">Часть введённых значений приведена к <a href="#formulas">границам нормировки</a>.</p>}
         </form>
-        <SummaryPanel run={run} pending={pending} />
-        <DisturbancePanel run={run} onRegenerate={() => setRun(runModel(run.values, run.horizon, createScenario()))} />
-        <FactorResults run={run} />
+        <SummaryPanel run={run} pending={pending}
+          onRegenerate={() => setRun(runModel(run.values, run.targets, run.horizon, createScenario(), run.rate))} />
+        <ForecastResults forecasts={run.forecasts} />
+        <DisturbancePanel run={run} />
       </div>
       <ModelFormulas />
     </main>
