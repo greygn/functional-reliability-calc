@@ -10,9 +10,10 @@ const vite = await createServer({
 })
 after(() => vite.close())
 
-const { createScenario, integrationStep, maxEquationStep, modelRates, simulate } = await vite.ssrLoadModule('/src/model.ts')
-const { disturbances, factors, factorSpan, presets } = await vite.ssrLoadModule('/src/factors.ts')
-const { isOutside, startRangeViolation, suggestedTarget, suggestedTargets, summarizeForecast } = await vite.ssrLoadModule('/src/forecast.ts')
+const { appliedScenario, createScenario, integrationStep, maxEquationStep, maxHorizon, modelRates, scenarioLength, simulate } = await vite.ssrLoadModule('/src/model.ts')
+const { disturbances, disturbanceValue, factorInputValue, factors, factorSpan, presets } = await vite.ssrLoadModule('/src/factors.ts')
+const { isOutside, startRangeViolation, suggestedTargets, summarizeForecast } = await vite.ssrLoadModule('/src/forecast.ts')
+const { monotoneTangents } = await vite.ssrLoadModule('/src/monotoneCurve.ts')
 
 const zero = disturbances.map(() => 0)
 const maximum = disturbances.map(({ max }) => max)
@@ -25,6 +26,121 @@ const generated = createScenario(() => {
 const alternating = Array.from({ length: 20 }, (_, i) => i % 2 ? zero : maximum)
 const pulse = Array.from({ length: 20 }, (_, i) => i >= 10 && i < 16 ? maximum : zero)
 
+test('trend interpolation has shared tangents and preserves flat and monotone sections', () => {
+  const times = [0, 0.1, 0.2, 0.23, 0.3, 0.31]
+  const values = [0, 1, 1, 1.1, 12, 12.01]
+  const tangents = monotoneTangents(times, values)
+  assert.equal(tangents[1], 0)
+  assert.equal(tangents[2], 0)
+  assert.ok(tangents[3] > 0)
+  assert.ok(tangents[4] > 0)
+
+  for (const sign of [-1, 1]) {
+    const series = values.map((value) => sign * value)
+    const slopes = monotoneTangents(times, series)
+    for (let i = 1; i < times.length; i++) {
+      const duration = times[i] - times[i - 1]
+      const difference = series[i] - series[i - 1]
+      const first = slopes[i - 1] * duration / 3
+      const last = slopes[i] * duration / 3
+      for (let sample = 0; sample <= 20; sample++) {
+        const t = sample / 20
+        const derivative = 3 * ((1 - t) ** 2 * first + 2 * t * (1 - t) * (difference - first - last) + t ** 2 * last)
+        assert.ok(sign * derivative >= -1e-12)
+      }
+    }
+  }
+})
+
+test('linguistic inputs use Gaussian centroids and numerical inputs keep their values', () => {
+  assert.deepEqual([1, 2, 3].map((level) => factorInputValue(level, 4).toFixed(4)), ['1.3595', '2.0000', '2.6405'])
+  assert.equal(factorInputValue(0.004, 5), 0.004)
+  assert.equal(factorInputValue(5, 12), 5)
+  assert.ok(Number.isNaN(factorInputValue(4, 4)))
+  assert.ok(Number.isNaN(factorInputValue(1.5, 4)))
+
+  for (const [i, { min, max, terms }] of factors.entries()) {
+    if (!terms) continue
+    const values = terms.map((_, j) => factorInputValue(min + j, i))
+    assert.ok(values.every((value, j) => value > (values[j - 1] ?? min) && value < max))
+  }
+})
+
+test('categorical disturbances are converted before they affect the forecast', () => {
+  const values = presets[0].values.map(factorInputValue)
+  for (const [i, { levels, max }] of disturbances.entries()) {
+    if (!levels) continue
+    assert.equal(disturbanceValue(0, i), 0)
+    const converted = disturbanceValue(max, i)
+    assert.equal(converted.toFixed(4), '2.6421')
+    const categorical = [...zero]
+    categorical[i] = max
+    const numerical = [...zero]
+    numerical[i] = converted
+    const points = simulate(values, 0.1, [categorical])
+    assert.deepEqual(points, simulate(values, 0.1, [numerical]))
+    assert.notDeepEqual(points.at(-1), simulate(values, 0.1, [zero]).at(-1))
+  }
+})
+
+test('slow forecasts damp alternating shocks and respond to sustained shocks', () => {
+  const values = presets[0].values.map(factorInputValue)
+  const forecast = (level) => simulate(values, 2, quiet.map((row, i) => {
+    const fraction = i === 0 ? 0.5 : level(i)
+    return row.map((value, j) => j === 0 || j === 3 ? maximum[j] * fraction : value)
+  }))
+  const steady = forecast(() => 0.5)
+  const alternating = forecast((i) => i % 2)
+  const sustained = forecast(() => 1)
+
+  for (const [i, slopeLimit, sustainedChange] of [[0, 0.3, 2], [2, 1.1, 5], [4, 0.005, -0.008]]) {
+    const deviations = alternating.map(({ values }, j) => values[i] - steady[j].values[i])
+    const slopeChange = Math.max(...deviations.slice(1).map((value, j) => (
+      Math.abs(value - deviations[j]) / (alternating[j + 1].time - alternating[j].time)
+    )))
+    assert.ok(slopeChange < slopeLimit, `m${i + 1}: ${slopeChange}`)
+    const endChange = sustained.at(-1).values[i] - steady.at(-1).values[i]
+    assert.ok(endChange / sustainedChange > 1, `m${i + 1}: ${endChange}`)
+  }
+})
+
+test('both disturbance modes reach the extended horizon and fixed mode uses only the first row', () => {
+  const values = presets[0].values.map(factorInputValue)
+  const targets = suggestedTargets(values)
+  const scenario = createScenario(() => 0)
+  assert.equal(scenario.length, scenarioLength(maxHorizon))
+  const varyingScenario = scenario.map((row, i) => i === 0 ? row : zero)
+
+  const fixed = simulate(values, maxHorizon, varyingScenario, 1, 'fixed')
+  const varying = simulate(values, maxHorizon, varyingScenario, 1)
+  const constant = simulate(values, maxHorizon, Array(scenario.length).fill(scenario[0]), 1)
+
+  assert.deepEqual(fixed, constant)
+  assert.notDeepEqual(varying.at(-1).values, fixed.at(-1).values)
+  for (const [mode, points] of Object.entries({ fixed, varying })) {
+    assert.equal(points.at(-1).time, maxHorizon)
+    assertTrajectory(points, mode)
+    assert.ok(summarizeForecast(points, targets).every(({ intervals }) => intervals.at(-1).to === maxHorizon))
+  }
+})
+
+test('switching disturbance modes reuses the same scenario and zeroes only the applied inputs', () => {
+  const values = presets[0].values.map(factorInputValue)
+  const scenario = [maximum.slice(), zero.slice(), maximum.slice()]
+  const saved = scenario.map((row) => row.slice())
+  const horizon = 0.3
+  const original = simulate(values, horizon, scenario)
+
+  assert.deepEqual(appliedScenario(scenario, 'off'), [zero])
+  const withoutDisturbances = simulate(values, horizon, scenario, undefined, 'off')
+  assert.deepEqual(withoutDisturbances, simulate(values, horizon, quiet))
+  assert.notDeepEqual(withoutDisturbances.at(-1), original.at(-1))
+
+  assert.deepEqual(appliedScenario(scenario, 'fixed'), [saved[0]])
+  assert.deepEqual(scenario, saved)
+  assert.deepEqual(simulate(values, horizon, scenario, undefined, 'varying'), original)
+})
+
 test('a forecast must start with room inside its target range', () => {
   const manual = { min: 4, max: 8 }
   assert.equal(startRangeViolation(6, manual, 0), null)
@@ -35,15 +151,37 @@ test('a forecast must start with room inside its target range', () => {
   assert.equal(startRangeViolation(0, { min: 0, max: 8 }, 0), null)
   assert.equal(startRangeViolation(100, { min: 80, max: 100 }, 1), null)
 
-  for (const { values } of presets) {
+  for (const preset of presets) {
+    const values = preset.values.map(factorInputValue)
     const targets = suggestedTargets(values)
     for (const [i, value] of values.entries()) {
       assert.ok(targets[i].min < targets[i].max)
       assert.equal(startRangeViolation(value, targets[i], i), null)
     }
   }
-  const updated = suggestedTarget(20, 0)
-  assert.equal(startRangeViolation(20, updated, 0), null)
+  const updatedValues = presets[0].values.map(factorInputValue)
+  updatedValues[0] = 20
+  assert.equal(startRangeViolation(20, suggestedTargets(updatedValues)[0], 0), null)
+})
+
+test('automatic ranges allow baseline drift but flag additional stress on the resilient preset', () => {
+  const values = presets[1].values.map(factorInputValue)
+  for (const horizon of [2, maxHorizon]) {
+    const targets = suggestedTargets(values, horizon)
+    const forecasts = (scenario, mode) => summarizeForecast(simulate(values, horizon, scenario, undefined, mode), targets)
+    const quietRun = forecasts([], 'off')
+    const typicalRun = forecasts(generated, 'varying')
+    const stressedRun = forecasts([maximum], 'fixed')
+    assert.ok(quietRun.every(({ firstBreach }) => firstBreach === null))
+    assert.ok(typicalRun.filter(({ firstBreach }) => firstBreach !== null).length <= 6)
+    assert.notEqual(stressedRun[2].firstBreach, null) // Code complexity.
+    assert.notEqual(stressedRun[16].firstBreach, null) // Workload.
+    for (const [i, { min, max, start, end }] of quietRun.entries()) {
+      assert.ok(min >= factors[i].min && max <= (factors[i].max ?? Infinity))
+      const { min: lower, max: upper } = targets[i]
+      assert.ok(upper - lower <= Math.abs(end - start) + 0.321 * factorSpan(i))
+    }
+  }
 })
 
 test('a radar includes both endpoints on every horizon and detects a missed spike', () => {
@@ -106,15 +244,16 @@ test('moving factors keep changing through the former plateaus at 1×', () => {
 for (const rate of modelRates) {
   test(`all factors and presets are monotone at ${rate}×`, () => {
     for (const preset of presets) {
+      const values = preset.values.map(factorInputValue)
       for (const [label, scenario] of Object.entries({ quiet, generated, alternating, pulse })) {
-        const points = simulate(preset.values, 2, scenario, rate)
+        const points = simulate(values, 2, scenario, rate)
         assertTrajectory(points, `${preset.name}, ${label}`)
         const last = points.at(-1)
         assert.equal(last.time, 2)
 
-        const results = summarizeForecast(points, suggestedTargets(preset.values))
+        const results = summarizeForecast(points, suggestedTargets(values))
         for (const [i, result] of results.entries()) {
-          assert.equal(result.start, preset.values[i])
+          assert.equal(result.start, values[i])
           assert.equal(result.end, last.values[i])
           assert.equal(result.min, Math.min(result.start, result.end))
           assert.equal(result.max, Math.max(result.start, result.end))

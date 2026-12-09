@@ -1,18 +1,22 @@
 import { equations } from './equations'
 import type { Activation, Flow } from './equations'
-import { disturbances, factors, factorSpan, normalizedValue } from './factors'
+import { disturbances, disturbanceValue, factors, factorSpan, normalizedValue } from './factors'
 
 export const interval = 0.1
 export const integrationStep = 0.001
 export const maxEquationStep = 0.00025
 export const responseTime = 0.1
 export const maxSmoothingFraction = 0.08
-export const speedResponseTime = interval
-export const maxHorizon = 2
+export const maxHorizon = 10
 export const minHorizon = interval
 export const defaultHorizon = 0.4
 export const defaultModelRate = 0.1
 export const modelRates = [defaultModelRate, 1]
+
+export function speedResponseTime(rate: number) {
+  // Allow at least 0.05 equation time units for a response, and at least one scenario interval.
+  return Math.max(interval, 0.05 / Math.max(rate, defaultModelRate))
+}
 
 const intervalsPerTimeUnit = 1 / interval
 export const scenarioTime = (index: number) => index / intervalsPerTimeUnit
@@ -52,6 +56,13 @@ export function createScenario(random = Math.random) {
   ))
 }
 
+export type DisturbanceMode = 'varying' | 'fixed' | 'off'
+
+export function appliedScenario(scenario: number[][], mode: DisturbanceMode) {
+  if (mode === 'off') return [disturbances.map(() => 0)]
+  return mode === 'fixed' ? scenario.slice(0, 1) : scenario
+}
+
 const referenceActivations = new Map(
   equations.flatMap(({ B, D }) => [...B.terms, ...D.terms].map((term) => [term[0], activate(term, 0.5)] as const)),
 )
@@ -77,11 +88,16 @@ function instantaneousTargets(state: number[], inputs: number[]) {
   return equations.map(({ B, D }, i) => factorTarget(i, flowValue(B, normalized, inputs), flowValue(D, normalized, inputs)))
 }
 
+function normalizedDisturbance(value: number, index: number) {
+  return disturbanceValue(value, index) / disturbances[index].max
+}
+
+const strongestInputs = disturbances.map(({ max }, index) => normalizedDisturbance(max, index))
 const upperLimits = equations.map(({ B, D }, i) => {
   const { max } = factors[i]
   if (max !== undefined) return max
   // Open scales use the largest target allowed by the scenario input ranges.
-  const growth = flowValue(B, factors.map(() => 1), disturbances.map(() => 1))
+  const growth = flowValue(B, factors.map(() => 1), strongestInputs)
   const decline = flowValue(D, factors.map(() => 0), disturbances.map(() => 0))
   return factorTarget(i, growth, decline)
 })
@@ -108,10 +124,10 @@ function desiredSpeeds(state: number[], targets: number[], motions: Motion[]) {
 }
 
 function relax(
-  state: number[], motions: Motion[], speeds: number[], desired: number[], step: number, rate: number,
+  state: number[], motions: Motion[], speeds: number[], desired: number[], step: number, rate: number, speedTime: number,
 ) {
-  const speedWeight = -Math.expm1(-step / speedResponseTime)
-  const initialTime = speedResponseTime * speedWeight
+  const speedWeight = -Math.expm1(-step / speedTime)
+  const initialTime = speedTime * speedWeight
   const desiredTime = Math.max(0, step - initialTime)
   const values = state.map((value, i) => {
     // Integrate the exponentially changing speed while the desired speed is fixed.
@@ -124,13 +140,16 @@ function relax(
 
 export type Point = { time: number; values: number[] }
 
-export function simulate(values: number[], horizon: number, scenario: number[][], rate = defaultModelRate): Point[] {
+export function simulate(
+  values: number[], horizon: number, scenario: number[][], rate = defaultModelRate, mode: DisturbanceMode = 'varying',
+): Point[] {
   let state = values.map(project)
   const points: Point[] = [{ time: 0, values: state }]
   const segmentCount = scenarioLength(horizon)
   if (segmentCount <= 0) return points
 
-  const inputs = scenario.map((row) => row.map((value, i) => value / disturbances[i].max))
+  const activeScenario = appliedScenario(scenario, mode).slice(0, segmentCount)
+  const inputs = activeScenario.map((row) => row.map(normalizedDisturbance))
   const initialTargets = instantaneousTargets(state, inputs[0])
   const motions = state.map((value, i) => {
     const gap = initialTargets[i] - value
@@ -141,6 +160,7 @@ export function simulate(values: number[], horizon: number, scenario: number[][]
     }
   })
   let speeds = desiredSpeeds(state, initialTargets, motions)
+  const speedTime = speedResponseTime(rate)
   const stepLimit = Math.min(integrationStep, maxEquationStep / rate)
   const stepsPerInterval = Math.ceil(interval / stepLimit)
   for (let segment = 0; segment < segmentCount; segment++) {
@@ -148,8 +168,8 @@ export function simulate(values: number[], horizon: number, scenario: number[][]
     const intervalEnd = scenarioTime(segment + 1)
     const end = Math.min(horizon, intervalEnd)
     const duration = intervalEnd - start
-    const previous = inputs[Math.max(0, segment - 1)]
-    const next = inputs[segment]
+    const previous = inputs[mode === 'varying' ? Math.max(0, segment - 1) : 0]
+    const next = inputs[mode === 'varying' ? segment : 0]
     let time = start
     let startInputs = previous
 
@@ -160,10 +180,10 @@ export function simulate(values: number[], horizon: number, scenario: number[][]
       const middleInputs = smoothInputs(previous, next, (time - start + step / 2) / duration)
       const startTargets = instantaneousTargets(state, startInputs)
       const startSpeeds = desiredSpeeds(state, startTargets, motions)
-      const midpoint = relax(state, motions, speeds, startSpeeds, step / 2, rate)
+      const midpoint = relax(state, motions, speeds, startSpeeds, step / 2, rate, speedTime)
       const middleTargets = instantaneousTargets(midpoint.values, middleInputs)
       const middleSpeeds = desiredSpeeds(midpoint.values, middleTargets, motions)
-      const accepted = relax(state, motions, speeds, middleSpeeds, step, rate)
+      const accepted = relax(state, motions, speeds, middleSpeeds, step, rate, speedTime)
       state = accepted.values
       speeds = accepted.speeds
       points.push({ time: stepEnd, values: state })

@@ -2,13 +2,23 @@ import { useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
 import CanvasPlot from './CanvasPlot'
 import { factorColor } from './chartColors'
-import { factorGroups, factors, factorSpan, factorUnit, groupIndices, normalizedValue } from './factors'
+import { factorGroups, factors, factorsPerGroup, factorSpan, factorUnit, groupIndices, normalizedValue } from './factors'
 import { formatNumber, formatTimeTicks } from './format'
 import type { Point } from './model'
+import { monotoneTangents } from './monotoneCurve'
 
 const plotInsetX = 4
 const plotInsetY = 6
 const tickFractions = [0, 0.25, 0.5, 0.75, 1]
+const allIndices = factors.map((_, index) => index)
+const groupDashes = [[], [6, 4], [2, 4], [6, 4, 2, 4]]
+const groupSwatches = [
+  undefined,
+  'repeating-linear-gradient(90deg, currentColor 0 6px, transparent 6px 10px)',
+  'repeating-linear-gradient(90deg, currentColor 0 2px, transparent 2px 6px)',
+  'repeating-linear-gradient(90deg, currentColor 0 6px, transparent 6px 10px, currentColor 10px 12px, transparent 12px 16px)',
+]
+const dashFor = (index: number) => groupDashes[Math.floor(index / factorsPerGroup)]
 
 function axis(values: number[], factorIndex: number) {
   const min = Math.min(...values)
@@ -28,6 +38,7 @@ type PlotProps = {
   points: Point[]
   indices: number[]
   normalized: boolean
+  distinguishGroups?: boolean
   mark: number
   showCursor: boolean
   onPointChange: (point: number | null) => void
@@ -38,12 +49,10 @@ function plotValue(point: Point, index: number, normalized: boolean) {
   return normalized ? normalizedValue(value, index) : value
 }
 
-function TrendPlot({ points, indices, normalized, mark, showCursor, onPointChange }: PlotProps) {
-  const lines = indices.map((index) => ({
-    color: factorColor(index),
-    values: points.map((point) => plotValue(point, index, normalized)),
-  }))
-  const { bottom, top, digits } = normalized ? { bottom: 0, top: 1, digits: 2 } : axis(lines[0].values, indices[0])
+function TrendPlot({ points, indices, normalized, distinguishGroups, mark, showCursor, onPointChange }: PlotProps) {
+  const { bottom, top, digits } = normalized
+    ? { bottom: 0, top: 1, digits: 2 }
+    : axis(points.map((point) => point.values[indices[0]]), indices[0])
   const last = points.length - 1
   const horizon = points[last].time
   const timeTicks = tickFractions.map((fraction) => formatNumber(horizon * fraction, 5))
@@ -52,7 +61,13 @@ function TrendPlot({ points, indices, normalized, mark, showCursor, onPointChang
   function draw(plot: CanvasRenderingContext2D, width: number, height: number) {
     const plotWidth = width - 2 * plotInsetX
     const plotHeight = height - 2 * plotInsetY
-    const x = points.map(({ time }) => plotInsetX + time / horizon * plotWidth)
+    // Keep dense forecasts bounded by the plot width when drawing many series.
+    const stride = Math.max(1, Math.floor(last / Math.max(1, plotWidth * 2)))
+    const samples = Array.from({ length: Math.ceil(last / stride) + 1 }, (_, i) => points[Math.min(i * stride, last)])
+    const times = samples.map(({ time }) => time)
+    const xAt = (time: number) => plotInsetX + time / horizon * plotWidth
+    const x = times.map(xAt)
+    const markerX = xAt(points[mark].time)
     const y = (value: number) => plotInsetY + (top - value) / (top - bottom) * plotHeight
 
     plot.beginPath()
@@ -74,30 +89,41 @@ function TrendPlot({ points, indices, normalized, mark, showCursor, onPointChang
     plot.strokeStyle = '#979797'
     plot.stroke()
 
-    for (const { color, values } of lines) {
+    for (const index of indices) {
+      const values = samples.map((point) => plotValue(point, index, normalized))
+      const tangents = monotoneTangents(times, values)
       plot.beginPath()
       plot.moveTo(x[0], y(values[0]))
-      for (let i = 1; i < points.length; i++) plot.lineTo(x[i], y(values[i]))
-      plot.strokeStyle = color
+      for (let i = 1; i < samples.length; i++) {
+        const timeOffset = (times[i] - times[i - 1]) / 3
+        const xOffset = (x[i] - x[i - 1]) / 3
+        plot.bezierCurveTo(
+          x[i - 1] + xOffset, y(values[i - 1] + tangents[i - 1] * timeOffset),
+          x[i] - xOffset, y(values[i] - tangents[i] * timeOffset),
+          x[i], y(values[i]),
+        )
+      }
+      plot.strokeStyle = factorColor(index)
       plot.lineWidth = 2.25
       plot.lineJoin = 'round'
       plot.lineCap = 'round'
+      plot.setLineDash(distinguishGroups ? dashFor(index) : [])
       plot.stroke()
     }
 
     if (showCursor) {
       plot.beginPath()
-      plot.moveTo(x[mark], plotInsetY)
-      plot.lineTo(x[mark], height - plotInsetY)
+      plot.moveTo(markerX, plotInsetY)
+      plot.lineTo(markerX, height - plotInsetY)
       plot.strokeStyle = '#979797'
       plot.lineWidth = 1
       plot.setLineDash([3, 3])
       plot.stroke()
     }
-    for (const { color, values } of lines) {
+    for (const index of indices) {
       plot.beginPath()
-      plot.arc(x[mark], y(values[mark]), 3, 0, Math.PI * 2)
-      plot.fillStyle = color
+      plot.arc(markerX, y(plotValue(points[mark], index, normalized)), 3, 0, Math.PI * 2)
+      plot.fillStyle = factorColor(index)
       plot.fill()
     }
   }
@@ -150,8 +176,9 @@ export default function TrendChart({ points }: { points: Point[] }) {
   const [normalized, setNormalized] = useState(false)
   const [hidden, setHidden] = useState<number[]>([])
   const [active, setActive] = useState<number | null>(null)
+  const all = selected === 'all'
   const isGroup = selected.startsWith('group-')
-  const indices = isGroup ? groupIndices(Number(selected.slice(6))) : [Number(selected)]
+  const indices = all ? allIndices : isGroup ? groupIndices(Number(selected.slice(6))) : [Number(selected)]
   const visible = indices.filter((index) => !hidden.includes(index))
   const last = points.length - 1
   const mark = active === null ? last : Math.min(active, last)
@@ -159,12 +186,13 @@ export default function TrendChart({ points }: { points: Point[] }) {
   const timeLabel = formatTimeTicks(points.slice(Math.max(0, mark - 1), mark + 1).map(({ time }) => time), 6).at(-1)
   const plotProps = { points, mark, showCursor: active !== null, onPointChange: setActive }
 
-  return <div className={isGroup && !normalized ? 'trend trend-group' : 'trend'}>
+  return <div className={indices.length > 1 && !normalized ? 'trend trend-group' : 'trend'}>
     <div className="trend-controls">
       <select aria-label="Группа или фактор на графике" value={selected} onChange={(event) => {
         setSelected(event.target.value)
         setActive(null)
       }}>
+        <option value="all">Все факторы</option>
         <optgroup label="Группы факторов">{factorGroups.map((name, i) => (
           <option key={name} value={`group-${i}`}>Группа «{name}»</option>
         ))}</optgroup>
@@ -184,11 +212,12 @@ export default function TrendChart({ points }: { points: Point[] }) {
       <span className="axis-title">X · Время прогноза, ед.</span>
       <span className="result-time">t = {timeLabel}</span>
     </div>
-    {normalized && visible.length > 0 && <TrendPlot {...plotProps} indices={visible} normalized />}
+    {normalized && visible.length > 0 && <TrendPlot {...plotProps} indices={visible} normalized distinguishGroups={all} />}
     <ul className="trend-series" aria-label="Графики факторов и значения в выбранный момент">
       {indices.map((factorIndex) => {
         const checked = !hidden.includes(factorIndex)
         const color = factorColor(factorIndex)
+        const pattern = all && normalized ? groupSwatches[Math.floor(factorIndex / factorsPerGroup)] : undefined
         const unit = normalized ? '' : factorUnit(factorIndex)
         const value = plotValue(selectedPoint, factorIndex, normalized)
         return <li key={factorIndex}>
@@ -197,7 +226,9 @@ export default function TrendChart({ points }: { points: Point[] }) {
               <input type="checkbox" checked={checked} style={{ accentColor: color }} onChange={() => {
                 setHidden((previous) => checked ? [...previous, factorIndex] : previous.filter((index) => index !== factorIndex))
               }} />
-              <span className="trend-swatch" aria-hidden="true" style={{ borderTopColor: color }} />
+              <span className="trend-swatch" aria-hidden="true" style={{
+                color, backgroundImage: pattern, backgroundColor: pattern ? undefined : color,
+              }} />
               <span>m{factorIndex + 1} · {factors[factorIndex].name}{unit && `, ${unit}`}</span>
             </label>
             {checked && <strong>{formatNumber(value, 8)}{unit && ` ${unit}`}</strong>}

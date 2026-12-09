@@ -81,7 +81,8 @@
 .button-primary { background: var(--ink); color: var(--paper); }
 .button-primary:hover { background: #363636; }
 .button-outline { background: var(--paper); }
-.button-outline:hover { background: var(--soft); }
+.button-outline:hover:enabled { background: var(--soft); }
+.button-outline:disabled { opacity: 0.55; cursor: default; }
 
 .input-panel { display: flex; flex-direction: column; }
 .editor-modes, .presets {
@@ -169,6 +170,7 @@
   font-size: 0.875rem;
 }
 .model-rate select { width: auto; min-height: 2.15rem; padding-block: 0.3rem; }
+.model-rate + .model-rate { margin-top: 0; }
 .form-footer {
   display: grid;
   grid-template-columns: 1fr minmax(3.5rem, 4.5rem) max-content;
@@ -254,7 +256,7 @@
   cursor: pointer;
 }
 .trend-series .trend-swatch { flex: none; }
-.trend-swatch { display: inline-block; width: 1.15rem; border-top: 2px solid var(--ink); }
+.trend-swatch { display: inline-block; width: 1.15rem; height: 2px; }
 .trend-series strong { font-size: 0.8rem; }
 
 .forecast-panel, .shocks-panel, .factor-results { grid-column: 1 / -1; }

@@ -1,4 +1,5 @@
-import { factors } from './factors'
+import { factors, factorSpan } from './factors'
+import { defaultHorizon, defaultModelRate, simulate } from './model'
 import type { Point } from './model'
 
 export const radarVertexCount = 12
@@ -13,25 +14,19 @@ export type FactorForecast = Range & {
   intervals: ForecastInterval[]
 }
 
-// Editable example targets, in the physical units of m1 through m20.
-const defaultTargets: readonly Range[] = [
-  { min: 0, max: 5 }, { min: 80, max: 100 }, { min: 1, max: 12 }, { min: 3, max: 5 }, { min: 2, max: 3 },
-  { min: 0, max: 0.003 }, { min: 0, max: 40 }, { min: 1, max: 2 }, { min: 2, max: 4 }, { min: 3, max: 4 },
-  { min: 3, max: 4 }, { min: 0, max: 72 }, { min: 3, max: 5 }, { min: 0, max: 0.1 }, { min: 3, max: 4 },
-  { min: 2, max: 4 }, { min: 0, max: 1200 }, { min: 0, max: 6 }, { min: 0, max: 8 }, { min: 75, max: 100 },
-]
-
-export function suggestedTarget(value: number, index: number): Range {
-  const { min, max } = defaultTargets[index]
-  const margin = Math.max((max - min) * 0.1, Math.abs(value) * Number.EPSILON)
-  return {
-    min: Math.max(factors[index].min, Math.min(min, value - margin)),
-    max: Math.min(factors[index].max ?? Number.MAX_VALUE, Math.max(max, value + margin)),
-  }
-}
-
-export function suggestedTargets(values: readonly number[]): Range[] {
-  return values.map(suggestedTarget)
+export function suggestedTargets(values: number[], horizon = defaultHorizon, rate = defaultModelRate): Range[] {
+  const baseline = simulate(values, horizon, [], rate, 'off').at(-1)!.values
+  // Each baseline factor is monotone, so its extrema are its start and end.
+  return values.map((value, i) => {
+    const end = baseline[i]
+    const baseMargin = factorSpan(i) * 0.08
+    const driftMargin = Math.min(baseMargin, Math.abs(end - value) * 0.2)
+    const margin = Math.max(baseMargin + driftMargin, Math.abs(value) * Number.EPSILON)
+    return {
+      min: Math.max(factors[i].min, Math.min(value, end) - margin),
+      max: Math.min(factors[i].max ?? Number.MAX_VALUE, Math.max(value, end) + margin),
+    }
+  })
 }
 
 export function startRangeViolation(value: number, target: Range, index: number): keyof Range | null {
