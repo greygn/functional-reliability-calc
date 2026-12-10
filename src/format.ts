@@ -1,19 +1,20 @@
-export function formatNumber(value: number, digits = 3) {
+const decimal = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 })
+const ungroupedDecimal = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2, useGrouping: false })
+const scientific = new Intl.NumberFormat('ru-RU', { notation: 'scientific', maximumFractionDigits: 2 })
+
+function usesScientificNotation(value: number) {
   const magnitude = Math.abs(value)
-  const scientific = magnitude >= 1e9 || (magnitude > 0 && magnitude < 0.5 * 10 ** -digits)
-  return new Intl.NumberFormat('ru-RU', {
-    notation: scientific ? 'scientific' : 'standard',
-    maximumFractionDigits: scientific ? 4 : digits,
-  }).format(value)
+  return magnitude >= 1e9 || (magnitude > 0 && magnitude < 0.005)
 }
 
-export function formatTimeTicks(times: number[], digits = 3) {
-  let labels = times.map((time) => formatNumber(time, digits))
-  while (digits < 17 && labels.some((label, i) => i > 0 && label === labels[i - 1] && times[i] !== times[i - 1])) {
-    digits++
-    labels = times.map((time) => formatNumber(time, digits))
-  }
-  return labels
+export function formatNumber(value: number, useScientific = false) {
+  return (useScientific || usesScientificNotation(value) ? scientific : decimal).format(value)
+}
+
+export function formatInput(text: string) {
+  const value = parseDecimal(text)
+  if (!Number.isFinite(value)) return text
+  return (usesScientificNotation(value) ? scientific : ungroupedDecimal).format(value)
 }
 
 export function parseDecimal(value: string) {

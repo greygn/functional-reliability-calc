@@ -1,6 +1,6 @@
 import { equations } from './equations'
 import type { Activation, Flow } from './equations'
-import { disturbances, disturbanceValue, factors, factorSpan, normalizedValue } from './factors'
+import { disturbances, disturbanceValue, factors, factorSpan, normalizedValue, workloadFactorIndex } from './factors'
 
 export const interval = 0.1
 export const integrationStep = 0.001
@@ -9,29 +9,27 @@ export const responseTime = 0.1
 export const maxSmoothingFraction = 0.08
 export const maxHorizon = 10
 export const minHorizon = interval
-export const defaultHorizon = 0.4
+export const defaultHorizon = 10
 export const defaultModelRate = 0.1
 export const modelRates = [defaultModelRate, 1]
+export const periodicFactorIndex = workloadFactorIndex
+export const periodicFactorPeriod = 2
 
 export function speedResponseTime(rate: number) {
-  // Allow at least 0.05 equation time units for a response, and at least one scenario interval.
+  // Allow at least 0.05 equation time units for a response, and at least one integration interval.
   return Math.max(interval, 0.05 / Math.max(rate, defaultModelRate))
 }
 
 const intervalsPerTimeUnit = 1 / interval
-export const scenarioTime = (index: number) => index / intervalsPerTimeUnit
-export const scenarioLength = (horizon: number) => {
+const intervalTime = (index: number) => index / intervalsPerTimeUnit
+const intervalCount = (horizon: number) => {
   const completed = Math.floor(horizon * intervalsPerTimeUnit)
-  return horizon > scenarioTime(completed) ? completed + 1 : completed
+  return horizon > intervalTime(completed) ? completed + 1 : completed
 }
 
 function project(value: number, index: number) {
   const { min, max } = factors[index]
   return Math.min(max ?? Infinity, Math.max(min, value))
-}
-
-function smoothStep(u: number) {
-  return u * u * (3 - 2 * u)
 }
 
 export function activate([, , kind, a, b, c, center]: Activation, x: number) {
@@ -46,21 +44,12 @@ export function activate([, , kind, a, b, c, center]: Activation, x: number) {
 }
 
 export function createScenario(random = Math.random) {
-  return Array.from({ length: scenarioLength(maxHorizon) }, () => (
-    disturbances.map(({ max, chance, digits, count, shape = 1 }) => {
-      if (random() >= chance) return 0
-      const fraction = ((random() + random()) / 2) ** shape
-      if (count) return Math.min(max, 1 + Math.floor(max * fraction))
-      return Number((max * fraction).toFixed(digits))
-    })
-  ))
-}
-
-export type DisturbanceMode = 'varying' | 'fixed' | 'off'
-
-export function appliedScenario(scenario: number[][], mode: DisturbanceMode) {
-  if (mode === 'off') return [disturbances.map(() => 0)]
-  return mode === 'fixed' ? scenario.slice(0, 1) : scenario
+  return disturbances.map(({ max, chance, digits, count, shape = 1 }) => {
+    if (random() >= chance) return 0
+    const fraction = ((random() + random()) / 2) ** shape
+    if (count) return Math.min(max, 1 + Math.floor(max * fraction))
+    return Number((max * fraction).toFixed(digits))
+  })
 }
 
 const referenceActivations = new Map(
@@ -102,12 +91,6 @@ const upperLimits = equations.map(({ B, D }, i) => {
   return factorTarget(i, growth, decline)
 })
 
-function smoothInputs(previous: number[], next: number[], progress: number) {
-  if (previous === next || progress >= 1) return next
-  const weight = smoothStep(progress)
-  return previous.map((value, i) => value + weight * (next[i] - value))
-}
-
 type Motion = { direction: number; limit: number; width: number }
 
 function desiredSpeeds(state: number[], targets: number[], motions: Motion[]) {
@@ -141,18 +124,27 @@ function relax(
 export type Point = { time: number; values: number[] }
 
 export function simulate(
-  values: number[], horizon: number, scenario: number[][], rate = defaultModelRate, mode: DisturbanceMode = 'varying',
+  values: number[], horizon: number, scenario: number[] = disturbances.map(() => 0), rate = defaultModelRate,
 ): Point[] {
   let state = values.map(project)
   const points: Point[] = [{ time: 0, values: state }]
-  const segmentCount = scenarioLength(horizon)
+  const segmentCount = intervalCount(horizon)
   if (segmentCount <= 0) return points
 
-  const activeScenario = appliedScenario(scenario, mode).slice(0, segmentCount)
-  const inputs = activeScenario.map((row) => row.map(normalizedDisturbance))
-  const initialTargets = instantaneousTargets(state, inputs[0])
+  const inputs = scenario.map(normalizedDisturbance)
+  const initialTargets = instantaneousTargets(state, inputs)
+  const workloadStart = state[periodicFactorIndex]
+  const workloadAtHalfPeriod = initialTargets[periodicFactorIndex]
+  function workloadAt(time: number) {
+    if (workloadStart === workloadAtHalfPeriod) return workloadStart
+    const phase = (time % periodicFactorPeriod) / periodicFactorPeriod
+    const weight = Math.sin(Math.PI * phase) ** 2
+    return (1 - weight) * workloadStart + weight * workloadAtHalfPeriod
+  }
+
   const motions = state.map((value, i) => {
-    const gap = initialTargets[i] - value
+    // Workload follows its periodic trajectory directly at both stages of the solver.
+    const gap = i === periodicFactorIndex ? 0 : initialTargets[i] - value
     return {
       direction: Math.sign(gap),
       limit: gap > 0 ? upperLimits[i] : factors[i].min,
@@ -164,31 +156,25 @@ export function simulate(
   const stepLimit = Math.min(integrationStep, maxEquationStep / rate)
   const stepsPerInterval = Math.ceil(interval / stepLimit)
   for (let segment = 0; segment < segmentCount; segment++) {
-    const start = scenarioTime(segment)
-    const intervalEnd = scenarioTime(segment + 1)
-    const end = Math.min(horizon, intervalEnd)
-    const duration = intervalEnd - start
-    const previous = inputs[mode === 'varying' ? Math.max(0, segment - 1) : 0]
-    const next = inputs[mode === 'varying' ? segment : 0]
-    let time = start
-    let startInputs = previous
+    let time = intervalTime(segment)
+    const end = Math.min(horizon, intervalTime(segment + 1))
 
     for (let index = 1; index <= stepsPerInterval && time < end; index++) {
       // Shortening the horizon keeps the same grid and only shortens the last step.
-      const stepEnd = Math.min(end, scenarioTime(segment + index / stepsPerInterval))
+      const stepEnd = Math.min(end, intervalTime(segment + index / stepsPerInterval))
       const step = stepEnd - time
-      const middleInputs = smoothInputs(previous, next, (time - start + step / 2) / duration)
-      const startTargets = instantaneousTargets(state, startInputs)
+      const startTargets = instantaneousTargets(state, inputs)
       const startSpeeds = desiredSpeeds(state, startTargets, motions)
       const midpoint = relax(state, motions, speeds, startSpeeds, step / 2, rate, speedTime)
-      const middleTargets = instantaneousTargets(midpoint.values, middleInputs)
+      midpoint.values[periodicFactorIndex] = workloadAt(time + step / 2)
+      const middleTargets = instantaneousTargets(midpoint.values, inputs)
       const middleSpeeds = desiredSpeeds(midpoint.values, middleTargets, motions)
       const accepted = relax(state, motions, speeds, middleSpeeds, step, rate, speedTime)
       state = accepted.values
+      state[periodicFactorIndex] = workloadAt(stepEnd)
       speeds = accepted.speeds
       points.push({ time: stepEnd, values: state })
       time = stepEnd
-      startInputs = smoothInputs(previous, next, (time - start) / duration)
     }
   }
   return points

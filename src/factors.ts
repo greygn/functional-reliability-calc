@@ -1,3 +1,5 @@
+export const workloadFactorIndex = 16
+
 type Factor = {
   name: string
   min: number

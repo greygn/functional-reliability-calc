@@ -2,12 +2,15 @@ import { Fragment, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { equations } from './equations'
 import type { Activation, Flow } from './equations'
-import { disturbances, factors, reliabilityAspects } from './factors'
+import { disturbances, factors, reliabilityAspects, workloadFactorIndex } from './factors'
 import { formatNumber } from './format'
-import { radarVertexCount } from './forecast'
-import { defaultModelRate, integrationStep, interval, maxEquationStep, maxSmoothingFraction, responseTime, speedResponseTime } from './model'
+import { forecastIntervalCount } from './forecast'
+import { maxCloseFraction, trendGap } from './trendGroups'
+import { lowerIsBetter, workloadWeight } from './reliability'
+import ReliabilityFormula from './ReliabilityFormula'
+import { defaultModelRate, integrationStep, maxEquationStep, maxSmoothingFraction, periodicFactorIndex, periodicFactorPeriod, responseTime, speedResponseTime } from './model'
 
-const num = (value: number) => <mn>{String(value).replace('.', ',')}</mn>
+const num = (value: number) => <mn>{formatNumber(value)}</mn>
 const variable = (name: string) => <mi>{name}</mi>
 const sub = (name: string, index: number | string) => <msub>{variable(name)}{typeof index === 'number' ? <mn>{index}</mn> : <mi>{index}</mi>}</msub>
 const parens = (...nodes: ReactNode[]) => <mrow><mo>(</mo>{nodes.map((node, i) => <Fragment key={i}>{node}</Fragment>)}<mo>)</mo></mrow>
@@ -62,7 +65,7 @@ function flowFormula(name: 'B' | 'D', factor: number, flow: Flow) {
     <mrow>{sub('f', id)}{parens(atTime('x', source))}</mrow>,
     <mrow>{sub('f', id)}{parens(num(0.5))}</mrow>,
   ))
-  const shocks = flow.shocks.map((id) => atTime('u', id))
+  const shocks = flow.shocks.map((id) => sub('u', id))
   const meanShock = shocks.length === 1 ? shocks[0] : frac(add(...shocks), num(shocks.length))
   const product = terms.length === 1 ? terms[0] : <msup>{parens(mul(...terms))}{frac(num(1), num(terms.length))}</msup>
 
@@ -84,6 +87,16 @@ function directionFormula(index: number | 'i') {
   const start = parens(num(0))
   const gap = combine('−', [targetAt(index, start), <mrow>{sub('m', index)}{start}</mrow>])
   return <Formula>{sub('σ', index)}<mo>=</mo><mi mathvariant="normal">sgn</mi>{parens(gap)}</Formula>
+}
+
+function periodicFactorFormula() {
+  const index = periodicFactorIndex + 1
+  const start = parens(num(0))
+  const initial = <mrow>{sub('m', index)}{start}</mrow>
+  const range = parens(combine('−', [targetAt(index, start), initial]))
+  const sine = <mrow><msup><mi mathvariant="normal">sin</mi>{num(2)}</msup>
+    {parens(frac(mul(variable('π'), variable('t')), num(periodicFactorPeriod)))}</mrow>
+  return <Formula>{atTime('m', index)}<mo>=</mo>{add(initial, mul(range, sine))}</Formula>
 }
 
 export function FactorDerivative({ index = 'i' }: { index?: number | 'i' }) {
@@ -174,8 +187,10 @@ export default function ModelFormulas() {
         <h3>Динамика состояния</h3>
         <FactorDerivative />
         {directionFormula('i')}
-        <p>Направление σ определяется один раз по начальному состоянию всех факторов и первому уровню возмущений. Оно равно +1 для роста, −1 для снижения и 0 для постоянного значения на всём горизонте.</p>
-        <p>Связи и возмущения меняют мгновенную цель m* и через неё желаемый коэффициент скорости k. Фактический коэффициент κ плавно приближается к k, поэтому изменения цели распределяются во времени. Когда цель оказывается позади, фактор замедляется и продолжает движение в выбранном направлении.</p>
+        <p>Для факторов с односторонней динамикой направление σ определяется один раз по начальному состоянию и фиксированным возмущениям. Оно равно +1 для роста, −1 для снижения и 0 для постоянного значения.</p>
+        <p>Интенсивность нагрузки m<sub>{periodicFactorIndex + 1}</sub> меняется с периодом {formatNumber(periodicFactorPeriod)} ед. времени прогноза. В начале цикла она равна исходному значению, а в середине достигает цели, рассчитанной при t = 0.</p>
+        {periodicFactorFormula()}
+        <p>По текущим значениям связанных факторов и фиксированным возмущениям рассчитываются мгновенная цель m* и желаемый коэффициент скорости k. Фактический коэффициент κ плавно приближается к k, поэтому изменения цели распределяются во времени. Когда цель оказывается позади, фактор замедляется и продолжает движение в выбранном направлении.</p>
         {targetFormula('i')}
         <p>Для ограниченных шкал</p>
         {balanceFormula('i', false)}
@@ -184,18 +199,18 @@ export default function ModelFormulas() {
         <p>B и D — безразмерные геометрические средние отношений f(x) к f(0,5), умноженные на единицу плюс среднее нормированных возмущений соответствующего потока. При нулевых возмущениях множитель равен единице. Если при этом все факторы начинают с x = 0,5, то B = D = 1, σ = 0 и состояние равновесно.</p>
         <p>Предел движения ℓ — нижняя граница при снижении и верхняя при росте. Для открытой шкалы предел роста равен наибольшей цели по диапазонам входов. При σ = 0 оба коэффициента скорости равны нулю.</p>
         <p>При σ ≠ 0 коэффициент k = (1 + (a + b) / (√(a² + ε²) + √(b² + ε²))) / 2. Здесь a = σ(m* − m), b = σ(m* − ℓ), а ε — модуль начального отклонения, ограниченный {formatNumber(maxSmoothingFraction * 100)} % ширины шкалы или опорного масштаба. Оба коэффициента скорости лежат между 0 и 1.</p>
-        <p>В начале κ = k. Далее dκ/dt = (k − κ)/τ. Характерное время τ равно {formatNumber(speedResponseTime(defaultModelRate))} ед. прогноза при темпе {formatNumber(defaultModelRate)}× и {formatNumber(speedResponseTime(1))} ед. прогноза при 1×. Решатель прогнозирует состояние на полшага, вычисляет k по срединному состоянию и возмущениям, затем интегрирует κ и значение фактора на полном шаге. Шаг составляет до {formatNumber(integrationStep)} ед. прогноза и до {formatNumber(maxEquationStep, 5)} ед. времени уравнений. При неполном интервале укорачивается только последний шаг.</p>
-        <p>t — время прогноза в условных единицах, r — число единиц времени уравнений на единицу прогноза, T = {formatNumber(responseTime)} — сценарное время реакции в единицах уравнений. Производная выражена в единицах фактора на единицу прогноза. При одинаковых значениях фактора и κ темп {formatNumber(defaultModelRate)}× даёт скорость в десять раз меньше, чем 1×. Возмущения обновляются по времени прогноза.</p>
+        <p>В начале κ = k. Далее dκ/dt = (k − κ)/τ. Характерное время τ равно {formatNumber(speedResponseTime(defaultModelRate))} ед. прогноза при темпе {formatNumber(defaultModelRate)}× и {formatNumber(speedResponseTime(1))} ед. прогноза при 1×. Решатель прогнозирует состояние на полшага, вычисляет k по срединному состоянию и затем интегрирует κ и значение фактора на полном шаге. Шаг составляет до {formatNumber(integrationStep)} ед. прогноза и до {formatNumber(maxEquationStep)} ед. времени уравнений. При неполном интервале укорачивается только последний шаг.</p>
+        <p>t — время прогноза в условных единицах, r — число единиц времени уравнений на единицу прогноза, T = {formatNumber(responseTime)} — сценарное время реакции в единицах уравнений. Производная выражена в единицах фактора на единицу прогноза. При одинаковых значениях фактора и κ темп {formatNumber(defaultModelRate)}× даёт скорость в десять раз меньше, чем 1×.</p>
       </section>
       <section className="method">
         <h3>Внешние возмущения</h3>
-        <Formula>{atTime('u', 'k')}<mo>=</mo>{frac(
-          atTime('v', 'k'), <msub><mi>v</mi><mrow><mi>k</mi><mo>,</mo><mi>max</mi></mrow></msub>,
+        <Formula>{sub('u', 'k')}<mo>=</mo>{frac(
+          sub('v', 'k'), <msub><mi>v</mi><mrow><mi>k</mi><mo>,</mo><mi>max</mi></mrow></msub>,
         )}</Formula>
-        <p>v — значение возмущения Fak после перехода между опорными уровнями, v с индексом max — максимум его шкалы в генераторе, u — безразмерное значение для расчёта B и D.</p>
-        <p>Для каждого интервала длительностью {formatNumber(interval)} ед. прогноза генератор независимо разыгрывает срабатывание каждого возмущения. Величина зависит от среднего двух равномерных чисел из [0; 1]. Для аномальных данных среднее возводится в четвёртую степень, для канала связи и стресса — в третью. Так высокие значения встречаются реже. Число инцидентов и уровни принимают целые значения от 1 до 3 при срабатывании и 0 в штатном состоянии. При округлении непрерывного возмущения также возможен ноль.</p>
-        <p>Сгенерированные уровни отказов смежных систем и стресса персонала дефаззифицируются до перехода между интервалами. Штатное состояние соответствует нулевому воздействию.</p>
-        <p>В фиксированном режиме начальный уровень действует на всём горизонте. В режиме «Без возмущений» модель использует нулевые воздействия на всём горизонте. В меняющемся режиме в первом интервале действует начальный уровень, а в каждом следующем воздействие переходит к новому опорному уровню за {formatNumber(interval)} ед. прогноза по весу 3θ² − 2θ³, где θ — доля полного интервала. Если горизонт заканчивается внутри интервала, переход прерывается в соответствующей точке.</p>
+        <p>v — фиксированное значение возмущения Fak, v с индексом max — максимум его шкалы в генераторе, u — безразмерное значение для расчёта B и D.</p>
+        <p>На старте генератор независимо разыгрывает срабатывание каждого возмущения. Величина зависит от среднего двух равномерных чисел из [0; 1]. Для аномальных данных среднее возводится в четвёртую степень, для канала связи и стресса — в третью. Так высокие значения встречаются реже. Число инцидентов и уровни принимают целые значения от 1 до 3 при срабатывании и 0 в штатном состоянии. При округлении непрерывного возмущения также возможен ноль.</p>
+        <p>Сгенерированные уровни отказов смежных систем и стресса персонала дефаззифицируются перед расчётом. Штатное состояние соответствует нулевому воздействию.</p>
+        <p>Каждое из шести значений фиксируется на весь горизонт. Для автоматических желаемых диапазонов рассчитывается базовый прогноз с нулевыми возмущениями.</p>
         <div className="table-scroll" tabIndex={0} aria-label="Параметры случайных возмущений">
           <table>
             <thead><tr><th scope="col">Возмущение</th><th scope="col">Диапазон</th><th scope="col">Вероятность срабатывания</th></tr></thead>
@@ -206,12 +221,15 @@ export default function ModelFormulas() {
         </div>
       </section>
       <section className="method">
-        <h3>Проверка желаемых диапазонов</h3>
+        <h3>Желаемые диапазоны и общая надёжность</h3>
         <Formula>{sub('a', 'i')}<mo>≤</mo>{physical}<mo>≤</mo>{sub('b', 'i')}</Formula>
-        <p>Автоматический диапазон охватывает прогноз без возмущений при выбранных горизонте и темпе. Запас с каждой стороны равен 8 % шкалы плюс 20 % изменения за прогноз. Дополнительный запас ограничен 8 % шкалы. Для открытых шкал доли берутся от опорного масштаба.</p>
+        <p>Автоматический диапазон охватывает прогноз без возмущений при выбранных горизонте и темпе. Запас с каждой стороны равен 4 % шкалы плюс 10 % размаха за прогноз. Дополнительный запас ограничен 4 % шкалы. Для открытых шкал доли берутся от опорного масштаба.</p>
         <p>Желаемые границы a и b задаются в исходных единицах фактора. На старте нужен запас с обеих сторон, кроме случая, когда исходное значение уже на физическом пределе шкалы. В процессе прогноза достижение границы ещё считается попаданием в диапазон. Первое пересечение оценивается линейной интерполяцией между последней точкой в диапазоне и первой точкой снаружи.</p>
-        <p>Временные графики используют монотонную кубическую интерполяцию расчётных точек. В нормированном режиме все выбранные факторы показаны на одном графике со шкалой x от 0 до 1.</p>
-        <p>На лепестковой диаграмме {radarVertexCount} вершин, включая начало и конец прогноза. Остальные моменты распределены равномерно, значения между расчётными точками получены линейной интерполяцией. Чёрная линия соединяет значения фактора. Красный квадрат отмечает значение за границей.</p>
+        <p>Время на графиках нормировано по горизонту T по формуле τ = t/T. Временные графики используют монотонную кубическую интерполяцию. По управляющим точкам кривых Безье оценивается время, когда пара линий может сближаться менее чем на {formatNumber(trendGap * 100)} % шкалы Y. Такие участки могут занимать до {maxCloseFraction * 100} % горизонта для любой пары внутри группы.</p>
+        <p>Прогноз разбит на {forecastIntervalCount} равных участков. Лепестковая диаграмма показывает все {factors.length} факторов в конце своего участка. Значения между расчётными точками получены линейной интерполяцией. Красный квадрат отмечает значение за границей.</p>
+        <ReliabilityFormula />
+        <p>R(t) — сценарный индекс от 0 до 1. В каждой точке прогноза вычисляется взвешенное геометрическое среднее оценок всех {factors.length} факторов. Оценка sᵢ равна 1 − xᵢ для факторов {Array.from(lowerIsBetter, (index) => `m${index}`).join(', ')}, где меньшие значения благоприятнее. Для остальных факторов sᵢ = xᵢ. Нулевая оценка любого фактора даёт R = 0.</p>
+        <p>Вес нагрузки m<sub>{workloadFactorIndex + 1}</sub> выбран равным {formatNumber(workloadWeight * 100)} % для заметной реакции индекса на её колебания. Остаток поровну распределён между остальными факторами. <a href="https://knowledge-for-policy.ec.europa.eu/composite-indicators/toolkit_en/navigation-page/10-step-guide_en/step-7-aggregating-indicators_en">Геометрическое агрегирование в руководстве JRC</a></p>
         <p>Статус показывает попадание в желаемый диапазон по траектории сценария. Для оценки вероятности функционального отказа нужны конкретная функция системы, критерий её отказа, физическое время и данные о её работе.</p>
       </section>
     </div>
@@ -221,7 +239,7 @@ export default function ModelFormulas() {
     </details>
     <details className="formula-details">
       <summary>Матрица причинно-следственных связей</summary>
-      <p>Строка задаёт фактор, столбец — влияющую переменную. +1 усиливает поток роста, −1 усиливает поток снижения, 0 означает отсутствие прямой связи.</p>
+          <p>Строка задаёт фактор, столбец — влияющую переменную. +1 усиливает поток роста, −1 усиливает поток снижения, 0 означает отсутствие прямой связи. Для m<sub>{periodicFactorIndex + 1}</sub> входящие связи задают цель в начале прогноза.</p>
       <Matrix />
     </details>
     <details className="formula-details">
@@ -249,8 +267,10 @@ export default function ModelFormulas() {
             {flowFormula('D', i + 1, D)}
             {balanceFormula(i + 1, factors[i].max === undefined)}
             {targetFormula(i + 1)}
-            {directionFormula(i + 1)}
-            <FactorDerivative index={i + 1} />
+            {i === periodicFactorIndex ? periodicFactorFormula() : <>
+              {directionFormula(i + 1)}
+              <FactorDerivative index={i + 1} />
+            </>}
           </div>
           <div className="activation-list">
             {[...B.terms, ...D.terms].map((term) => <div key={term[0]}>{activationFormula(term)}</div>)}

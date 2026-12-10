@@ -2,7 +2,7 @@ import { factors, factorSpan } from './factors'
 import { defaultHorizon, defaultModelRate, simulate } from './model'
 import type { Point } from './model'
 
-export const radarVertexCount = 12
+export const forecastIntervalCount = 10
 
 export type Range = { min: number; max: number }
 export type ForecastInterval = Range & { from: number; to: number; end: number; outside: boolean }
@@ -15,16 +15,20 @@ export type FactorForecast = Range & {
 }
 
 export function suggestedTargets(values: number[], horizon = defaultHorizon, rate = defaultModelRate): Range[] {
-  const baseline = simulate(values, horizon, [], rate, 'off').at(-1)!.values
-  // Each baseline factor is monotone, so its extrema are its start and end.
+  const baseline = simulate(values, horizon, undefined, rate)
   return values.map((value, i) => {
-    const end = baseline[i]
-    const baseMargin = factorSpan(i) * 0.08
-    const driftMargin = Math.min(baseMargin, Math.abs(end - value) * 0.2)
+    let min = value
+    let max = value
+    for (const point of baseline) {
+      min = Math.min(min, point.values[i])
+      max = Math.max(max, point.values[i])
+    }
+    const baseMargin = factorSpan(i) * 0.04
+    const driftMargin = Math.min(baseMargin, (max - min) * 0.1)
     const margin = Math.max(baseMargin + driftMargin, Math.abs(value) * Number.EPSILON)
     return {
-      min: Math.max(factors[i].min, Math.min(value, end) - margin),
-      max: Math.min(factors[i].max ?? Number.MAX_VALUE, Math.max(value, end) + margin),
+      min: Math.max(factors[i].min, min - margin),
+      max: Math.min(factors[i].max ?? Number.MAX_VALUE, max + margin),
     }
   })
 }
@@ -54,11 +58,10 @@ function interpolate(points: Point[], time: number): Point {
 export function summarizeForecast(points: Point[], targets: Range[]): FactorForecast[] {
   const start = points[0]
   const end = points.at(-1)!
-  const intervalCount = radarVertexCount - 1
-  const edges = Array.from({ length: radarVertexCount }, (_, i) => {
+  const edges = Array.from({ length: forecastIntervalCount + 1 }, (_, i) => {
     if (i === 0) return start
-    if (i === intervalCount) return end
-    const time = start.time + (end.time - start.time) * (i / intervalCount)
+    if (i === forecastIntervalCount) return end
+    const time = start.time + (end.time - start.time) * (i / forecastIntervalCount)
     return interpolate(points, time)
   })
   const segments = edges.slice(1).map((right, i) => {
