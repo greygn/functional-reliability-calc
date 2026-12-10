@@ -1,78 +1,20 @@
-import { Fragment, useRef } from 'react'
+import { useRef } from 'react'
 import type { ReactNode } from 'react'
-import { equations } from './equations'
-import type { Activation, Flow } from './equations'
+import { equations, reliabilityEquation } from './equations'
+import { activationFormula, add, atTime, combine, flowFormula, frac, mul, num, parens, sub, targetAt, time, variable } from './mathParts'
 import { disturbances, factors, reliabilityAspects, workloadFactorIndex } from './factors'
 import { formatNumber } from './format'
 import { forecastIntervalCount } from './forecast'
 import { maxCloseFraction, trendGap } from './trendGroups'
-import { lowerIsBetter, workloadWeight } from './reliability'
+import { lowerIsBetter, matrixRow, reliabilityLinks, workloadWeight } from './reliability'
 import ReliabilityFormula from './ReliabilityFormula'
 import { defaultModelRate, integrationStep, maxEquationStep, maxSmoothingFraction, periodicFactorIndex, periodicFactorPeriod, responseTime, speedResponseTime } from './model'
-
-const num = (value: number) => <mn>{formatNumber(value)}</mn>
-const variable = (name: string) => <mi>{name}</mi>
-const sub = (name: string, index: number | string) => <msub>{variable(name)}{typeof index === 'number' ? <mn>{index}</mn> : <mi>{index}</mi>}</msub>
-const parens = (...nodes: ReactNode[]) => <mrow><mo>(</mo>{nodes.map((node, i) => <Fragment key={i}>{node}</Fragment>)}<mo>)</mo></mrow>
-const frac = (top: ReactNode, bottom: ReactNode) => <mfrac>{top}{bottom}</mfrac>
-const add = (...nodes: ReactNode[]) => combine('+', nodes)
-const mul = (...nodes: ReactNode[]) => combine('·', nodes)
-const time = parens(variable('t'))
-const atTime = (name: string, index: number | string) => <mrow>{sub(name, index)}{time}</mrow>
-const targetAt = (index: number | 'i', moment = time) => <mrow><msup>{sub('m', index)}<mo>*</mo></msup>{moment}</mrow>
-
-function combine(sign: string, nodes: ReactNode[]) {
-  return <mrow>{nodes.map((node, i) => <Fragment key={i}>{i > 0 && <mo>{sign}</mo>}{node}</Fragment>)}</mrow>
-}
 
 function Formula({ children }: { children: ReactNode }) {
   return <math display="block">{children}</math>
 }
 
-function activationFormula([id, source, kind, a, b, c, center]: Activation) {
-  const x = sub('x', source)
-  const e = (exponent: ReactNode) => <msup><mi mathvariant="normal">e</mi>{exponent}</msup>
-  let expression: ReactNode
-
-  switch (kind) {
-    case 'power':
-      expression = add(num(a), mul(num(b), <msup>{x}{num(c)}</msup>))
-      break
-    case 'exp':
-      expression = mul(num(a), e(mul(num(b), x)))
-      break
-    case 'linear':
-      expression = add(num(a), mul(num(b), x))
-      break
-    case 'log':
-      expression = add(num(a), mul(num(b), <mrow><mi mathvariant="normal">ln</mi>{parens(add(num(1), mul(num(c), x)))}</mrow>))
-      break
-    case 'sigmoid':
-      expression = add(num(a), frac(num(b), add(num(1), e(
-        <mrow><mo>−</mo>{num(c)}{parens(combine('−', [x, num(center)]))}</mrow>,
-      ))))
-      break
-    case 'rational':
-      expression = add(num(a), frac(mul(num(b), x), combine('−', [num(1), mul(num(c), x)])))
-      break
-  }
-
-  return <Formula>{sub('f', id)}{parens(x)}<mo>=</mo>{expression}</Formula>
-}
-
-function flowFormula(name: 'B' | 'D', factor: number, flow: Flow) {
-  const terms = flow.terms.map(([id, source]) => frac(
-    <mrow>{sub('f', id)}{parens(atTime('x', source))}</mrow>,
-    <mrow>{sub('f', id)}{parens(num(0.5))}</mrow>,
-  ))
-  const shocks = flow.shocks.map((id) => sub('u', id))
-  const meanShock = shocks.length === 1 ? shocks[0] : frac(add(...shocks), num(shocks.length))
-  const product = terms.length === 1 ? terms[0] : <msup>{parens(mul(...terms))}{frac(num(1), num(terms.length))}</msup>
-
-  return <Formula>{atTime(name, factor)}<mo>=</mo>{shocks.length ? mul(product, parens(add(num(1), meanShock))) : product}</Formula>
-}
-
-function balanceFormula(index: number | 'i', openScale: boolean) {
+function balanceFormula(index: number | string, openScale: boolean) {
   const growth = atTime('B', index)
   const decline = atTime('D', index)
   const balance = openScale ? frac(growth, mul(num(2), decline)) : frac(growth, add(growth, decline))
@@ -106,24 +48,64 @@ export function FactorDerivative({ index = 'i' }: { index?: number | 'i' }) {
   </Formula>
 }
 
+const signText = (sign: number) => sign > 0 ? '+1' : sign < 0 ? '−1' : '0'
+
+const matrixRows = () => equations.map(matrixRow)
+
 function Matrix() {
   const columns = [...factors.map((_, i) => ['m', i + 1] as const), ...disturbances.map((_, i) => ['Fak', i + 1] as const)]
+  const row = (signs: readonly number[]) => signs.map((sign, col) => (
+    <td key={col} className={sign === 0 ? 'matrix-zero' : undefined}>{signText(sign)}</td>
+  ))
   return <div className="table-scroll" tabIndex={0} aria-label="Матрица знаковых связей">
     <table className="matrix">
       <thead><tr><th scope="col">Фактор</th>{columns.map(([name, i]) => (
         <th scope="col" key={name + i}>{name}<sub>{i}</sub></th>
       ))}</tr></thead>
-      <tbody>{equations.map(({ B, D }, i) => {
-        const growth = new Set([...B.terms.map((term) => term[1]), ...B.shocks.map((id) => factors.length + id)])
-        const decline = new Set([...D.terms.map((term) => term[1]), ...D.shocks.map((id) => factors.length + id)])
-        return <tr key={i}><th scope="row">m<sub>{i + 1}</sub></th>
-          {columns.map((_, col) => {
-            const sign = growth.has(col + 1) ? '+1' : decline.has(col + 1) ? '−1' : '0'
-            return <td key={col} className={sign === '0' ? 'matrix-zero' : undefined}>{sign}</td>
-          })}
-        </tr>
-      })}</tbody>
+      <tbody>
+        {matrixRows().map((signs, i) => <tr key={i}><th scope="row">m<sub>{i + 1}</sub></th>{row(signs)}</tr>)}
+        <tr className="matrix-total"><th scope="row" title="Общая надёжность">R</th>{row(reliabilityLinks)}</tr>
+      </tbody>
     </table>
+  </div>
+}
+
+function MatrixFormulas() {
+  const c = (row: string, col: string) => <msub><mi>c</mi><mrow><mi>{row}</mi><mi>{col}</mi></mrow></msub>
+  const set = (name: string, sign: '+' | '−', index = 'i') => <msubsup><mi>{name}</mi><mi>{index}</mi><mo>{sign}</mo></msubsup>
+  const setDefinition = (name: string, sign: '+' | '−', col: string, value: string) => <Formula>
+    {set(name, sign)}<mo>=</mo><mo>{'{'}</mo><mi>{col}</mi><mo>:</mo>{c('i', col)}<mo>=</mo><mn>{value}</mn><mo>{'}'}</mo>
+  </Formula>
+  const flow = (name: 'B' | 'D', sign: '+' | '−') => {
+    const ratio = frac(
+      <mrow>{sub('f', 'ij')}{parens(atTime('x', 'j'))}</mrow>,
+      <mrow>{sub('f', 'ij')}{parens(<mrow>{sub('x', 'j')}{parens(num(0))}</mrow>)}</mrow>,
+    )
+    const size = (name: string) => <mrow><mo>|</mo>{set(name, sign)}<mo>|</mo></mrow>
+    return <Formula>{atTime(name, 'i')}<mo>=</mo>
+      <msup>{parens(<munder><mo>∏</mo><mrow><mi>j</mi><mo>∈</mo>{set('M', sign)}</mrow></munder>, ratio)}{frac(num(1), size('M'))}</msup>
+      <mo>·</mo>
+      {parens(add(num(1), mul(frac(num(1), size('U')), <mrow>
+        <munder><mo>∑</mo><mrow><mi>k</mi><mo>∈</mo>{set('U', sign)}</mrow></munder>{sub('u', 'k')}
+      </mrow>)))}
+    </Formula>
+  }
+  const rows = matrixRows()
+  const links = rows.flat().filter((sign) => sign !== 0).length
+  const totalLinks = reliabilityLinks.filter((sign) => sign !== 0).length
+
+  return <div className="matrix-formulas">
+    <h4>Расчёт по матрице</h4>
+    <p>Матрица C = (c<sub>ij</sub>) имеет размер {factors.length + 1} × {factors.length + disturbances.length}. Строки — {factors.length} факторов и общая надёжность R, столбцы — {factors.length} факторов m и {disturbances.length} возмущений Fak. Строка i задаёт множества влияющих переменных для потоков роста и снижения.</p>
+    {setDefinition('M', '+', 'j', '+1')}
+    {setDefinition('M', '−', 'j', '−1')}
+    <p>j пробегает столбцы факторов m<sub>1</sub>…m<sub>{factors.length}</sub>. Множества возмущений U<sub>i</sub><sup>+</sup> и U<sub>i</sub><sup>−</sup> строятся так же по столбцам Fak<sub>1</sub>…Fak<sub>{disturbances.length}</sub>.</p>
+    {flow('B', '+')}
+    {flow('D', '−')}
+    <p>Пустое произведение и пустая сумма дают множитель 1. f<sub>ij</sub> — функция влияния переменной j в уравнении строки i. Для строки R функции влияния и потоки задаются так же, как для факторов, а q<sub>R</sub> вычисляется по формуле ограниченной шкалы. Шкала R — от 0 до 1, поэтому L = 0, s = 1 и R = q<sub>R</sub>.</p>
+    <ReliabilityFormula method="matrix" />
+    <p>xⱼ(0) — нормированное начальное значение фактора. В момент t = 0 при нулевых возмущениях B<sub>R</sub> = D<sub>R</sub> = 1 и R = 0,5; дальше R показывает, как изменилась надёжность относительно начального состояния.</p>
+    <p>Ненулевых связей между факторами и возмущениями: {links}. Строка R добавляет ещё {totalLinks}.</p>
   </div>
 }
 
@@ -196,7 +178,7 @@ export default function ModelFormulas() {
         {balanceFormula('i', false)}
         <p>Для открытых шкал</p>
         {balanceFormula('i', true)}
-        <p>B и D — безразмерные геометрические средние отношений f(x) к f(0,5), умноженные на единицу плюс среднее нормированных возмущений соответствующего потока. При нулевых возмущениях множитель равен единице. Если при этом все факторы начинают с x = 0,5, то B = D = 1, σ = 0 и состояние равновесно.</p>
+        <p>B и D — безразмерные геометрические средние отношений f(x(t)) к f(x(0)) — значению функции влияния при начальном нормированном значении фактора, умноженные на единицу плюс среднее нормированных возмущений соответствующего потока. При нулевых возмущениях множитель равен единице. Поэтому в момент t = 0 без возмущений B = D = 1: q = 0,5, и цель каждого фактора — середина его шкалы (для открытых шкал — половина опорного масштаба).</p>
         <p>Предел движения ℓ — нижняя граница при снижении и верхняя при росте. Для открытой шкалы предел роста равен наибольшей цели по диапазонам входов. При σ = 0 оба коэффициента скорости равны нулю.</p>
         <p>При σ ≠ 0 коэффициент k = (1 + (a + b) / (√(a² + ε²) + √(b² + ε²))) / 2. Здесь a = σ(m* − m), b = σ(m* − ℓ), а ε — модуль начального отклонения, ограниченный {formatNumber(maxSmoothingFraction * 100)} % ширины шкалы или опорного масштаба. Оба коэффициента скорости лежат между 0 и 1.</p>
         <p>В начале κ = k. Далее dκ/dt = (k − κ)/τ. Характерное время τ равно {formatNumber(speedResponseTime(defaultModelRate))} ед. прогноза при темпе {formatNumber(defaultModelRate)}× и {formatNumber(speedResponseTime(1))} ед. прогноза при 1×. Решатель прогнозирует состояние на полшага, вычисляет k по срединному состоянию и затем интегрирует κ и значение фактора на полном шаге. Шаг составляет до {formatNumber(integrationStep)} ед. прогноза и до {formatNumber(maxEquationStep)} ед. времени уравнений. При неполном интервале укорачивается только последний шаг.</p>
@@ -232,9 +214,8 @@ export default function ModelFormulas() {
         <ReliabilityFormula method="weighted" />
         <p>Оценка sᵢ равна 1 − xᵢ для факторов {Array.from(lowerIsBetter, (index) => `m${index}`).join(', ')}. Для остальных факторов sᵢ = xᵢ.</p>
         <p>Вес нагрузки m<sub>{workloadFactorIndex + 1}</sub> выбран равным {formatNumber(workloadWeight * 100)} % для заметной реакции индекса на её колебания. Остаток поровну распределён между остальными факторами.</p>
-        <h4>Формула с взаимодействием факторов</h4>
-        <ReliabilityFormula method="interaction" />
-        <p>Веса и коэффициент взаимодействия заданы для сценария. Квадраты в формуле усиливают влияние большого вклада отдельной пары факторов.</p>
+        <h4>По матрице причинно-следственных связей</h4>
+        <p>Общая надёжность R — отдельная строка матрицы. Как и для факторов, +1 усиливает поток роста B<sub>R</sub>, −1 — поток снижения D<sub>R</sub>. Прямую связь с R имеют {reliabilityLinks.slice(0, factors.length).filter((sign) => sign !== 0).length} из {factors.length} факторов — основные по каждой группе, остальные влияют на R через другие факторы. Все возмущения отмечены −1. Формулы приведены под матрицей.</p>
         <p>Статус показывает попадание в желаемый диапазон по траектории сценария. Для оценки вероятности функционального отказа нужны конкретная функция системы, критерий её отказа, физическое время и данные о её работе.</p>
       </section>
     </div>
@@ -244,8 +225,9 @@ export default function ModelFormulas() {
     </details>
     <details className="formula-details">
       <summary>Матрица причинно-следственных связей</summary>
-          <p>Строка задаёт фактор, столбец — влияющую переменную. +1 усиливает поток роста, −1 усиливает поток снижения, 0 означает отсутствие прямой связи. Для m<sub>{periodicFactorIndex + 1}</sub> входящие связи задают цель в начале прогноза.</p>
+      <p>Строка задаёт фактор или общую надёжность R, столбец — влияющую переменную. +1 усиливает поток роста, −1 усиливает поток снижения, 0 означает отсутствие прямой связи. Для m<sub>{periodicFactorIndex + 1}</sub> входящие связи задают цель в начале прогноза.</p>
       <Matrix />
+      <MatrixFormulas />
     </details>
     <details className="formula-details">
       <summary>Источники и калибровка</summary>
@@ -282,6 +264,18 @@ export default function ModelFormulas() {
           </div>
         </details>
       ))}
+      <details className="formula-details">
+        <summary><span className="math-index">R</span> Общая надёжность</summary>
+        <div className="flows" tabIndex={0} aria-label="Уравнение общей надёжности">
+          {flowFormula('B', 'R', reliabilityEquation.B)}
+          {flowFormula('D', 'R', reliabilityEquation.D)}
+          {balanceFormula('R', false)}
+          <Formula><mrow><mi>R</mi>{time}</mrow><mo>=</mo>{atTime('q', 'R')}</Formula>
+        </div>
+        <div className="activation-list">
+          {[...reliabilityEquation.B.terms, ...reliabilityEquation.D.terms].map((term) => <div key={term[0]}>{activationFormula(term)}</div>)}
+        </div>
+      </details>
     </div>
   </section>
 }

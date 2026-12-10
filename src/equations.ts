@@ -14,7 +14,7 @@ export type Flow = {
   shocks: readonly number[]
 }
 
-type Equation = { B: Flow; D: Flow }
+export type Equation = { B: Flow; D: Flow }
 
 export const equations: readonly Equation[] = [
   {
@@ -409,3 +409,27 @@ export const equations: readonly Equation[] = [
     },
   },
 ]
+
+// Overall reliability R: row R of the cause-and-effect matrix, built like the factor equations.
+export const reliabilityEquation: Equation = {
+  B: {
+    terms: [
+      [152, 2, 'log', 0.50, 0.75, 2.2],
+      [153, 5, 'sigmoid', 0.50, 1.15, 5.0, 0.50],
+      [154, 9, 'sigmoid', 0.45, 1.25, 5.2, 0.50],
+      [155, 16, 'sigmoid', 0.45, 1.25, 5.0, 0.50],
+      [156, 20, 'power', 0.50, 0.80, 0.70],
+    ],
+    shocks: [],
+  },
+  D: {
+    terms: [
+      [157, 1, 'power', 0.55, 1.25, 1.45],
+      [158, 6, 'power', 0.55, 1.15, 1.35],
+      [159, 14, 'exp', 0.62, 0.95],
+      [160, 17, 'rational', 0.60, 0.55, 0.55],
+      [161, 18, 'linear', 0.65, 0.75],
+    ],
+    shocks: [1, 2, 3, 4, 5, 6],
+  },
+}

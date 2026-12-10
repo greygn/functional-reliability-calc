@@ -13,6 +13,7 @@ declare module 'react' {
       msup: MathElementProps
       msqrt: MathElementProps
       msubsup: MathElementProps
+      munder: MathElementProps
       mspace: MathElementProps & { width?: string }
       mi: MathTokenProps
       mn: MathTokenProps

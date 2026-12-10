@@ -1,4 +1,4 @@
-import { equations } from './equations'
+import { equations, reliabilityEquation } from './equations'
 import type { Activation, Flow } from './equations'
 import { disturbances, disturbanceValue, factors, factorSpan, normalizedValue, workloadFactorIndex } from './factors'
 
@@ -52,13 +52,10 @@ export function createScenario(random = Math.random) {
   })
 }
 
-const referenceActivations = new Map(
-  equations.flatMap(({ B, D }) => [...B.terms, ...D.terms].map((term) => [term[0], activate(term, 0.5)] as const)),
-)
-
-function flowValue({ terms, shocks }: Flow, state: number[], inputs: number[]) {
+// Each influence function is divided by its value at the initial normalized state x(0).
+function flowValue({ terms, shocks }: Flow, state: number[], inputs: number[], reference: number[]) {
   const product = terms.reduce((value, term) => (
-    value * (activate(term, state[term[1] - 1]) / referenceActivations.get(term[0])!)
+    value * (activate(term, state[term[1] - 1]) / activate(term, reference[term[1] - 1]))
   ), 1)
   const meanShock = shocks.length
     ? shocks.reduce((sum, shock) => sum + inputs[shock - 1], 0) / shocks.length
@@ -72,22 +69,35 @@ function factorTarget(index: number, growth: number, decline: number) {
   return min + factorSpan(index) * target
 }
 
-function instantaneousTargets(state: number[], inputs: number[]) {
+// Growth and decline flows of the overall reliability R at the given factor values.
+export function reliabilityFlows(state: number[], scenario: number[], initial: number[]) {
   const normalized = state.map(normalizedValue)
-  return equations.map(({ B, D }, i) => factorTarget(i, flowValue(B, normalized, inputs), flowValue(D, normalized, inputs)))
+  const reference = initial.map(normalizedValue)
+  const inputs = scenario.map(normalizedDisturbance)
+  return {
+    growth: flowValue(reliabilityEquation.B, normalized, inputs, reference),
+    decline: flowValue(reliabilityEquation.D, normalized, inputs, reference),
+  }
 }
 
-function normalizedDisturbance(value: number, index: number) {
+function instantaneousTargets(state: number[], inputs: number[], reference: number[]) {
+  const normalized = state.map(normalizedValue)
+  return equations.map(({ B, D }, i) => factorTarget(
+    i, flowValue(B, normalized, inputs, reference), flowValue(D, normalized, inputs, reference),
+  ))
+}
+
+export function normalizedDisturbance(value: number, index: number) {
   return disturbanceValue(value, index) / disturbances[index].max
 }
 
 const strongestInputs = disturbances.map(({ max }, index) => normalizedDisturbance(max, index))
-const upperLimits = equations.map(({ B, D }, i) => {
+const upperLimits = (reference: number[]) => equations.map(({ B, D }, i) => {
   const { max } = factors[i]
   if (max !== undefined) return max
   // Open scales use the largest target allowed by the scenario input ranges.
-  const growth = flowValue(B, factors.map(() => 1), strongestInputs)
-  const decline = flowValue(D, factors.map(() => 0), disturbances.map(() => 0))
+  const growth = flowValue(B, factors.map(() => 1), strongestInputs, reference)
+  const decline = flowValue(D, factors.map(() => 0), disturbances.map(() => 0), reference)
   return factorTarget(i, growth, decline)
 })
 
@@ -132,7 +142,9 @@ export function simulate(
   if (segmentCount <= 0) return points
 
   const inputs = scenario.map(normalizedDisturbance)
-  const initialTargets = instantaneousTargets(state, inputs)
+  const reference = state.map(normalizedValue)
+  const limits = upperLimits(reference)
+  const initialTargets = instantaneousTargets(state, inputs, reference)
   const workloadStart = state[periodicFactorIndex]
   const workloadAtHalfPeriod = initialTargets[periodicFactorIndex]
   function workloadAt(time: number) {
@@ -147,7 +159,7 @@ export function simulate(
     const gap = i === periodicFactorIndex ? 0 : initialTargets[i] - value
     return {
       direction: Math.sign(gap),
-      limit: gap > 0 ? upperLimits[i] : factors[i].min,
+      limit: gap > 0 ? limits[i] : factors[i].min,
       width: Math.min(Math.abs(gap), maxSmoothingFraction * factorSpan(i)),
     }
   })
@@ -163,11 +175,11 @@ export function simulate(
       // Shortening the horizon keeps the same grid and only shortens the last step.
       const stepEnd = Math.min(end, intervalTime(segment + index / stepsPerInterval))
       const step = stepEnd - time
-      const startTargets = instantaneousTargets(state, inputs)
+      const startTargets = instantaneousTargets(state, inputs, reference)
       const startSpeeds = desiredSpeeds(state, startTargets, motions)
       const midpoint = relax(state, motions, speeds, startSpeeds, step / 2, rate, speedTime)
       midpoint.values[periodicFactorIndex] = workloadAt(time + step / 2)
-      const middleTargets = instantaneousTargets(midpoint.values, inputs)
+      const middleTargets = instantaneousTargets(midpoint.values, inputs, reference)
       const middleSpeeds = desiredSpeeds(midpoint.values, middleTargets, motions)
       const accepted = relax(state, motions, speeds, middleSpeeds, step, rate, speedTime)
       state = accepted.values

@@ -429,3 +429,6 @@ tbody th { font-weight: 400; }
   .form-footer .button { padding-inline: 0.45rem; }
   .shocks-grid { grid-template-columns: minmax(0, 1fr); }
 }
+.matrix .matrix-total th, .matrix .matrix-total td { border-top: 2px solid var(--ink); font-weight: 600; }
+.matrix-formulas { margin-top: 1rem; }
+.matrix-formulas math[display="block"] { margin-block: 0.6rem; overflow-x: auto; }

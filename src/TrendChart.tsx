@@ -216,7 +216,7 @@ function TrendPlot({ points, indices, normalized, colors, curves, mark, showCurs
   </figure>
 }
 
-export default function TrendChart({ points: forecastPoints }: { points: Point[] }) {
+export default function TrendChart({ points: forecastPoints, scenario }: { points: Point[]; scenario: number[] }) {
   const [selection, setSelected] = useState<string | null>(null)
   const [normalized, setNormalized] = useState(true)
   const [reliabilityMethod, setReliabilityMethod] = useState<ReliabilityMethod>('weighted')
@@ -224,13 +224,13 @@ export default function TrendChart({ points: forecastPoints }: { points: Point[]
   const [active, setActive] = useState<number | null>(null)
   const { groups, samples, curves, fullPoints } = useMemo(() => {
     const fullPoints = forecastPoints.map((point) => ({
-      ...point, reliability: overallReliability(point.values, reliabilityMethod),
+      ...point, reliability: overallReliability(point.values, reliabilityMethod, scenario, forecastPoints[0].values),
     }))
     const grouped = groupTrends(fullPoints)
     const values = grouped.samples.map((point) => point.reliability)
     const reliabilityCurve = { start: values[0], segments: trendCurve(grouped.samples.map(({ time }) => time), values) }
     return { ...grouped, curves: [...grouped.curves, reliabilityCurve], fullPoints }
-  }, [forecastPoints, reliabilityMethod])
+  }, [forecastPoints, reliabilityMethod, scenario])
   const selected = selection ?? `group-${groups.findIndex((members) => members.includes(periodicFactorIndex))}`
   const colors: string[] = []
   for (const members of groups) members.forEach((index, slot) => { colors[index] = factorColor(slot) })
@@ -275,10 +275,10 @@ export default function TrendChart({ points: forecastPoints }: { points: Point[]
       <label className="trend-method">
         <span>Метод расчёта R(t)</span>
         <select value={reliabilityMethod} onChange={(event) => {
-          setReliabilityMethod(event.target.value === 'interaction' ? 'interaction' : 'weighted')
+          setReliabilityMethod(event.target.value === 'matrix' ? 'matrix' : 'weighted')
         }}>
           <option value="weighted">Средневзвешенное всех факторов</option>
-          <option value="interaction">Формула с взаимодействием факторов</option>
+          <option value="matrix">По матрице причинно-следственных связей</option>
         </select>
       </label>
     </div>

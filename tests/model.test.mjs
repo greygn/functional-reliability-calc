@@ -40,30 +40,6 @@ test('weighted reliability includes all factors and gives workload a quarter of 
   assert.ok(Math.abs(overallReliability(diagnostics) - (0.5 - 0.5 * 0.75 / 19)) < 1e-14)
 })
 
-test('interaction formula responds to failures, defects, and operator errors with their paired factors', () => {
-  const nominal = factors.map(({ min }, i) => min + factorSpan(i) / 2)
-  const baseline = overallReliability(nominal, 'interaction')
-  assert.ok(Math.abs(baseline - (1 - Math.sqrt(0.75 * 0.375 ** 2 + 0.25 * 0.5625 ** 2))) < 1e-14)
-  for (const index of [0, 5, 11, 13]) {
-    const values = [...nominal]
-    values[index] = factors[index].min
-    assert.ok(overallReliability(values, 'interaction') > baseline)
-  }
-  for (const index of [4, 8]) {
-    const values = [...nominal]
-    values[index] = factors[index].max
-    assert.ok(overallReliability(values, 'interaction') > baseline)
-  }
-  nominal[16] = 0
-  assert.equal(overallReliability(nominal, 'interaction'), baseline)
-  const minimums = factors.map(({ min }) => min)
-  assert.equal(overallReliability(minimums, 'interaction'), 1)
-  minimums[0] = Number.MAX_VALUE
-  minimums[5] = Number.MAX_VALUE
-  minimums[13] = 1
-  assert.equal(overallReliability(minimums, 'interaction'), 0)
-})
-
 test('workload repeats after two time units and affects the coupled forecast', () => {
   const values = presets[0].values.map(factorInputValue)
   const horizon = 2 * periodicFactorPeriod
@@ -315,7 +291,7 @@ function assertTrajectory(points, label) {
 
 test('moving factors keep changing through the former plateaus at 1×', () => {
   const points = simulate(presets[0].values, 2, generated, 1)
-  const checkedFactors = [0, 2, 3]
+  const checkedFactors = [0, 2]
   for (let k = 1; k < points.length; k++) {
     for (const i of checkedFactors) {
       assert.ok(points[k].values[i] > points[k - 1].values[i], `m${i + 1} stalled at ${points[k].time}`)

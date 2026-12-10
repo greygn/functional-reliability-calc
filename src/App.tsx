@@ -112,7 +112,7 @@ function SummaryPanel({ run, pending, onRegenerate }: { run: Run; pending: boole
         </button>
       </div>
       {pending && <p className="pending" role="status">Показан последний расчёт. Примените изменения кнопкой «Рассчитать».</p>}
-      <TrendChart points={run.points} />
+      <TrendChart points={run.points} scenario={run.scenario} />
     </div>
   </section>
 }
