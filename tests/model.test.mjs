@@ -27,17 +27,41 @@ const generated = createScenario(() => {
 })
 const mixed = maximum.map((value, i) => i % 2 === 0 ? value : 0)
 
-test('overall reliability gives more weight to workload and retains the other factors', () => {
+test('weighted reliability includes all factors and gives workload a quarter of the total weight', () => {
   const nominal = factors.map(({ min }, i) => min + factorSpan(i) / 2)
   assert.ok(Math.abs(overallReliability(nominal) - 0.5) < 1e-14)
   const workload = [...nominal]
   workload[periodicFactorIndex] = 0
-  assert.ok(Math.abs(overallReliability(workload) - 0.5 ** 0.75) < 1e-14)
+  assert.ok(Math.abs(overallReliability(workload) - 0.625) < 1e-14)
   const diagnostics = [...nominal]
   diagnostics[19] = 100
-  assert.ok(Math.abs(overallReliability(diagnostics) - 0.5 ** (1 - 0.75 / 19)) < 1e-14)
+  assert.ok(Math.abs(overallReliability(diagnostics) - (0.5 + 0.5 * 0.75 / 19)) < 1e-14)
   diagnostics[19] = 0
-  assert.equal(overallReliability(diagnostics), 0)
+  assert.ok(Math.abs(overallReliability(diagnostics) - (0.5 - 0.5 * 0.75 / 19)) < 1e-14)
+})
+
+test('interaction formula responds to failures, defects, and operator errors with their paired factors', () => {
+  const nominal = factors.map(({ min }, i) => min + factorSpan(i) / 2)
+  const baseline = overallReliability(nominal, 'interaction')
+  assert.ok(Math.abs(baseline - (1 - Math.sqrt(0.75 * 0.375 ** 2 + 0.25 * 0.5625 ** 2))) < 1e-14)
+  for (const index of [0, 5, 11, 13]) {
+    const values = [...nominal]
+    values[index] = factors[index].min
+    assert.ok(overallReliability(values, 'interaction') > baseline)
+  }
+  for (const index of [4, 8]) {
+    const values = [...nominal]
+    values[index] = factors[index].max
+    assert.ok(overallReliability(values, 'interaction') > baseline)
+  }
+  nominal[16] = 0
+  assert.equal(overallReliability(nominal, 'interaction'), baseline)
+  const minimums = factors.map(({ min }) => min)
+  assert.equal(overallReliability(minimums, 'interaction'), 1)
+  minimums[0] = Number.MAX_VALUE
+  minimums[5] = Number.MAX_VALUE
+  minimums[13] = 1
+  assert.equal(overallReliability(minimums, 'interaction'), 0)
 })
 
 test('workload repeats after two time units and affects the coupled forecast', () => {
@@ -53,7 +77,7 @@ test('workload repeats after two time units and affects the coupled forecast', (
   assert.ok(Math.abs(at.get(periodicFactorPeriod / 4) - (start + midpoint) / 2) < 1e-9)
   const peakLoadOnly = [...values]
   peakLoadOnly[periodicFactorIndex] = midpoint
-  assert.ok(overallReliability(values) - overallReliability(peakLoadOnly) > 0.05)
+  assert.ok(overallReliability(values) > overallReliability(peakLoadOnly))
   for (const time of [0, 0.25, 0.5, 0.9, 1, 1.6]) {
     assert.ok(Math.abs(at.get(time) - at.get(time + periodicFactorPeriod)) < 1e-9)
   }

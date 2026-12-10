@@ -8,6 +8,7 @@ import { formatNumber } from './format'
 import { periodicFactorIndex, periodicFactorPeriod } from './model'
 import type { Point } from './model'
 import { overallReliability } from './reliability'
+import type { ReliabilityMethod } from './reliability'
 import { groupTrends, trendCurve } from './trendGroups'
 
 const plotInsetX = 4
@@ -218,15 +219,18 @@ function TrendPlot({ points, indices, normalized, colors, curves, mark, showCurs
 export default function TrendChart({ points: forecastPoints }: { points: Point[] }) {
   const [selection, setSelected] = useState<string | null>(null)
   const [normalized, setNormalized] = useState(true)
+  const [reliabilityMethod, setReliabilityMethod] = useState<ReliabilityMethod>('weighted')
   const [hidden, setHidden] = useState<number[]>([])
   const [active, setActive] = useState<number | null>(null)
   const { groups, samples, curves, fullPoints } = useMemo(() => {
-    const fullPoints = forecastPoints.map((point) => ({ ...point, reliability: overallReliability(point.values) }))
+    const fullPoints = forecastPoints.map((point) => ({
+      ...point, reliability: overallReliability(point.values, reliabilityMethod),
+    }))
     const grouped = groupTrends(fullPoints)
     const values = grouped.samples.map((point) => point.reliability)
     const reliabilityCurve = { start: values[0], segments: trendCurve(grouped.samples.map(({ time }) => time), values) }
     return { ...grouped, curves: [...grouped.curves, reliabilityCurve], fullPoints }
-  }, [forecastPoints])
+  }, [forecastPoints, reliabilityMethod])
   const selected = selection ?? `group-${groups.findIndex((members) => members.includes(periodicFactorIndex))}`
   const colors: string[] = []
   for (const members of groups) members.forEach((index, slot) => { colors[index] = factorColor(slot) })
@@ -268,6 +272,15 @@ export default function TrendChart({ points: forecastPoints }: { points: Point[]
           <option value="normalized">Нормированная (0–1)</option>
         </select>
       </label>
+      <label className="trend-method">
+        <span>Метод расчёта R(t)</span>
+        <select value={reliabilityMethod} onChange={(event) => {
+          setReliabilityMethod(event.target.value === 'interaction' ? 'interaction' : 'weighted')
+        }}>
+          <option value="weighted">Средневзвешенное всех факторов</option>
+          <option value="interaction">Формула с взаимодействием факторов</option>
+        </select>
+      </label>
     </div>
     <div className="chart-caption">
       <span className="reliability-readout">
@@ -277,7 +290,7 @@ export default function TrendChart({ points: forecastPoints }: { points: Point[]
       </span>
       <span className="result-time">τ = {formatNumber(tau)} · t = {formatNumber(selectedPoint.time)} ед.</span>
     </div>
-    <ReliabilityFormula />
+    <ReliabilityFormula method={reliabilityMethod} />
     {!normalized && <TrendPlot {...plotProps} indices={[reliabilityIndex]} normalized />}
     {plots.map((members, i) => {
       const visible = members.filter((index) => !hidden.includes(index))

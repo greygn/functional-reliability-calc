@@ -206,6 +206,8 @@
 .trend-scale { display: flex; align-items: center; gap: 0.45rem; font-size: 0.85rem; }
 .trend-scale span { white-space: nowrap; }
 .trend-scale select { width: auto; }
+.trend-method { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; font-size: 0.85rem; }
+.trend-method select { width: auto; max-width: 100%; }
 .axis-title { color: var(--muted); font-size: 0.82rem; }
 .trend-figure { margin: 0.55rem 0 0; }
 .trend-plot-group + .trend-plot-group { margin-top: 1.15rem; }
@@ -246,6 +248,7 @@
 .reliability-readout { display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.85rem; }
 .reliability-readout strong { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .reliability-formula { margin-block: 0.3rem; padding-block: 0.2rem; overflow-x: auto; }
+.reliability-formula p { margin-top: 0.3rem; color: var(--muted); font-size: 0.8rem; }
 .trend-series, .radar-legend { list-style: none; padding: 0; }
 .trend-series { margin: 0.5rem 0 0; }
 .trend-series > li { padding: 0.6rem 0; border-top: 1px solid var(--line); }
