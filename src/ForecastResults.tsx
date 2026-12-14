@@ -21,7 +21,6 @@ function Radar({ forecasts, index }: { forecasts: FactorForecast[]; index: numbe
     high: normalizedValue(target.max, i),
     outside: isOutside(intervals[index].end, target),
   }))
-  const { from, to } = rows[0].interval
   const fractionFrom = formatNumber(index / forecastIntervalCount)
   const fractionTo = formatNumber((index + 1) / forecastIntervalCount)
 
