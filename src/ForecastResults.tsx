@@ -22,8 +22,8 @@ function Radar({ forecasts, index }: { forecasts: FactorForecast[]; index: numbe
     outside: isOutside(intervals[index].end, target),
   }))
   const { from, to } = rows[0].interval
-  const tauFrom = formatNumber(index / forecastIntervalCount)
-  const tauTo = formatNumber((index + 1) / forecastIntervalCount)
+  const fractionFrom = formatNumber(index / forecastIntervalCount)
+  const fractionTo = formatNumber((index + 1) / forecastIntervalCount)
 
   function draw(plot: CanvasRenderingContext2D, width: number, height: number) {
     const cx = width / 2
@@ -114,8 +114,7 @@ function Radar({ forecasts, index }: { forecasts: FactorForecast[]; index: numbe
   }
 
   return <article className="radar-card">
-    <h3><span className="math-index">t<sub>{index + 1}</sub></span> · τ {tauFrom}–{tauTo}</h3>
-    <p className="radar-time">Время прогноза {formatNumber(from)}–{formatNumber(to)} ед.</p>
+    <h3><span className="math-index">t<sub>{index + 1}</sub></span> · {fractionFrom}–{fractionTo}</h3>
     <CanvasPlot className="radar-canvas" draw={draw} />
     <details className="radar-details">
       <summary>Значения факторов на участке</summary>
@@ -144,7 +143,7 @@ export default function ForecastResults({ forecasts }: { forecasts: FactorForeca
       <div className="panel-header">
         <div>
           <h2 id="forecast-heading">Лепестковые диаграммы</h2>
-          <p>На каждой диаграмме показаны все {factors.length} факторов в конце одного из {forecastIntervalCount} равных участков. Время τ = t/T, радиальная шкала от 0 до 1.</p>
+          <p>На каждой диаграмме показаны все {factors.length} факторов в конце одного из {forecastIntervalCount} равных участков. Подписи показывают долю горизонта, радиальная шкала от 0 до 1.</p>
         </div>
       </div>
       <ul className="radar-legend">
@@ -185,7 +184,7 @@ export default function ForecastResults({ forecasts }: { forecasts: FactorForeca
               <td>{rangeText({ min, max })}</td>
               <td>{rangeText(target)}</td>
               <td className={firstBreach !== null ? 'breach-text' : undefined}>
-                {firstBreach !== null ? `Выход при τ ≈ ${formatNumber(firstBreach / horizon)}` : 'В диапазоне'}
+                {firstBreach !== null ? `Выход при t/T ≈ ${formatNumber(firstBreach / horizon)}` : 'В диапазоне'}
               </td>
             </tr>
           ))}</tbody>

@@ -7,7 +7,7 @@ import type { FactorForecast, Range } from './forecast'
 import { createScenario, defaultHorizon, defaultModelRate, maxHorizon, minHorizon, modelRates, simulate } from './model'
 import type { Point } from './model'
 import ForecastResults from './ForecastResults'
-import ModelFormulas, { FactorDerivative } from './ModelFormulas'
+import ModelFormulas, { MatrixFactorDerivative } from './ModelFormulas'
 import TrendChart from './TrendChart'
 import './App.css'
 
@@ -248,7 +248,7 @@ export default function App() {
           </div>
         </div>
         <div className="intro-model" aria-hidden="true">
-          <FactorDerivative />
+          <MatrixFactorDerivative />
         </div>
       </section>
       <div className="workspace">

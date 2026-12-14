@@ -1,7 +1,8 @@
 import { useRef } from 'react'
 import type { ReactNode } from 'react'
 import { equations, reliabilityEquation } from './equations'
-import { activationFormula, add, atTime, combine, flowFormula, frac, mul, num, parens, sub, targetAt, time, variable } from './mathParts'
+import type { Equation } from './equations'
+import { activationFormula, add, atTime, combine, flowFormula, frac, matrixFlowExpression, mul, num, parens, sub, targetAt, variable } from './mathParts'
 import { disturbances, factors, reliabilityAspects, workloadFactorIndex } from './factors'
 import { formatNumber } from './format'
 import { forecastIntervalCount } from './forecast'
@@ -45,6 +46,18 @@ export function FactorDerivative({ index = 'i' }: { index?: number | 'i' }) {
   const gap = combine('−', [sub('ℓ', index), atTime('m', index)])
   return <Formula>{frac(<mrow><mi>d</mi>{sub('m', index)}</mrow>, <mrow><mi>d</mi><mi>t</mi></mrow>)}
     <mo>=</mo>{mul(frac(variable('r'), variable('T')), atTime('κ', index), parens(gap))}
+  </Formula>
+}
+
+export function MatrixFactorDerivative({
+  index = 'i', equation,
+}: { index?: number | 'i'; equation?: Equation }) {
+  const maximum = <msup>{sub('m', index)}<mo>*</mo></msup>
+  const growth = equation ? matrixFlowExpression(equation.B) : atTime('B', index)
+  const decline = equation ? matrixFlowExpression(equation.D) : atTime('D', index)
+  return <Formula>
+    {frac(<mrow><mi>d</mi>{atTime('m', index)}</mrow>, <mrow><mi>d</mi><mi>t</mi></mrow>)}
+    <mo>=</mo>{mul(frac(num(1), maximum), parens(combine('−', [growth, decline])))}
   </Formula>
 }
 
@@ -181,7 +194,7 @@ export default function ModelFormulas() {
         <p>B и D — безразмерные геометрические средние отношений f(x(t)) к f(x(0)) — значению функции влияния при начальном нормированном значении фактора, умноженные на единицу плюс среднее нормированных возмущений соответствующего потока. При нулевых возмущениях множитель равен единице. Поэтому в момент t = 0 без возмущений B = D = 1: q = 0,5, и цель каждого фактора — середина его шкалы (для открытых шкал — половина опорного масштаба).</p>
         <p>Предел движения ℓ — нижняя граница при снижении и верхняя при росте. Для открытой шкалы предел роста равен наибольшей цели по диапазонам входов. При σ = 0 оба коэффициента скорости равны нулю.</p>
         <p>При σ ≠ 0 коэффициент k = (1 + (a + b) / (√(a² + ε²) + √(b² + ε²))) / 2. Здесь a = σ(m* − m), b = σ(m* − ℓ), а ε — модуль начального отклонения, ограниченный {formatNumber(maxSmoothingFraction * 100)} % ширины шкалы или опорного масштаба. Оба коэффициента скорости лежат между 0 и 1.</p>
-        <p>В начале κ = k. Далее dκ/dt = (k − κ)/τ. Характерное время τ равно {formatNumber(speedResponseTime(defaultModelRate))} ед. прогноза при темпе {formatNumber(defaultModelRate)}× и {formatNumber(speedResponseTime(1))} ед. прогноза при 1×. Решатель прогнозирует состояние на полшага, вычисляет k по срединному состоянию и затем интегрирует κ и значение фактора на полном шаге. Шаг составляет до {formatNumber(integrationStep)} ед. прогноза и до {formatNumber(maxEquationStep)} ед. времени уравнений. При неполном интервале укорачивается только последний шаг.</p>
+        <p>В начале κ = k. Далее dκ/dt = (k − κ)/T<sub>κ</sub>. Характерное время T<sub>κ</sub> равно {formatNumber(speedResponseTime(defaultModelRate))} ед. прогноза при темпе {formatNumber(defaultModelRate)}× и {formatNumber(speedResponseTime(1))} ед. прогноза при 1×. Решатель прогнозирует состояние на полшага, вычисляет k по срединному состоянию и затем интегрирует κ и значение фактора на полном шаге. Шаг составляет до {formatNumber(integrationStep)} ед. прогноза и до {formatNumber(maxEquationStep)} ед. времени уравнений. При неполном интервале укорачивается только последний шаг.</p>
         <p>t — время прогноза в условных единицах, r — число единиц времени уравнений на единицу прогноза, T = {formatNumber(responseTime)} — сценарное время реакции в единицах уравнений. Производная выражена в единицах фактора на единицу прогноза. При одинаковых значениях фактора и κ темп {formatNumber(defaultModelRate)}× даёт скорость в десять раз меньше, чем 1×.</p>
       </section>
       <section className="method">
@@ -207,7 +220,7 @@ export default function ModelFormulas() {
         <Formula>{sub('a', 'i')}<mo>≤</mo>{physical}<mo>≤</mo>{sub('b', 'i')}</Formula>
         <p>Автоматический диапазон охватывает прогноз без возмущений при выбранных горизонте и темпе. Запас с каждой стороны равен 4 % шкалы плюс 10 % размаха за прогноз. Дополнительный запас ограничен 4 % шкалы. Для открытых шкал доли берутся от опорного масштаба.</p>
         <p>Желаемые границы a и b задаются в исходных единицах фактора. На старте нужен запас с обеих сторон, кроме случая, когда исходное значение уже на физическом пределе шкалы. В процессе прогноза достижение границы ещё считается попаданием в диапазон. Первое пересечение оценивается линейной интерполяцией между последней точкой в диапазоне и первой точкой снаружи.</p>
-        <p>Время на графиках нормировано по горизонту T по формуле τ = t/T. Временные графики используют монотонную кубическую интерполяцию. По управляющим точкам кривых Безье оценивается время, когда пара линий может сближаться менее чем на {formatNumber(trendGap * 100)} % шкалы Y. Такие участки могут занимать до {maxCloseFraction * 100} % горизонта для любой пары внутри группы.</p>
+        <p>На графиках t/T показывает долю горизонта прогноза. Временные графики используют монотонную кубическую интерполяцию. По управляющим точкам кривых Безье оценивается время, когда пара линий может сближаться менее чем на {formatNumber(trendGap * 100)} % шкалы Y. Такие участки могут занимать до {maxCloseFraction * 100} % горизонта для любой пары внутри группы.</p>
         <p>Прогноз разбит на {forecastIntervalCount} равных участков. Лепестковая диаграмма показывает все {factors.length} факторов в конце своего участка. Значения между расчётными точками получены линейной интерполяцией. Красный квадрат отмечает значение за границей.</p>
         <p>R(t) — сценарный индекс от 0 до 1. Метод выбирается над графиком и применяется в каждой точке прогноза.</p>
         <h4>Средневзвешенное всех факторов</h4>
@@ -238,39 +251,33 @@ export default function ModelFormulas() {
       <p>Здесь правило выбора направления, ширина сглаживания, время реакции коэффициента скорости, геометрическое усреднение, формулы q, время реакции факторов, опорные масштабы, параметры возмущений и коэффициенты всех 151 функций заданы для сценарного расчёта. Оценка по данным реальной системы требует наблюдений.</p>
     </details>
     <div className="equations-heading">
-      <h3>Уравнения факторов</h3>
+      <h3>Уравнения факторов по матрице</h3>
       <button className="button button-outline" type="button" onClick={() => {
         const rows = Array.from(equationList.current?.querySelectorAll('details') ?? [])
         const open = rows.some((row) => !row.open)
         rows.forEach((row) => { row.open = open })
       }}>Развернуть / свернуть все</button>
     </div>
+    <p>В записи по образцу (3.10)–(3.11) m<sub>i</sub><sup>*</sup> — максимум шкалы или опорное значение для открытой шкалы, x<sub>j</sub> — нормированный фактор. Формула расчёта траекторий приведена в разделе «Динамика состояния».</p>
     <div className="equation-list" ref={equationList}>
-      {equations.map(({ B, D }, i) => (
+      {equations.map((equation, i) => (
         <details className="formula-details" key={i} open={i === 0}>
           <summary><span className="math-index">m<sub>{i + 1}</sub></span> {factors[i].name}</summary>
           <div className="flows" tabIndex={0} aria-label={'Уравнение фактора ' + (i + 1)}>
-            {flowFormula('B', i + 1, B)}
-            {flowFormula('D', i + 1, D)}
-            {balanceFormula(i + 1, factors[i].max === undefined)}
-            {targetFormula(i + 1)}
-            {i === periodicFactorIndex ? periodicFactorFormula() : <>
-              {directionFormula(i + 1)}
-              <FactorDerivative index={i + 1} />
-            </>}
+            <MatrixFactorDerivative index={i + 1} />
+            {flowFormula('B', i + 1, equation.B)}
+            {flowFormula('D', i + 1, equation.D)}
+            <MatrixFactorDerivative index={i + 1} equation={equation} />
           </div>
           <div className="activation-list">
-            {[...B.terms, ...D.terms].map((term) => <div key={term[0]}>{activationFormula(term)}</div>)}
+            {[...equation.B.terms, ...equation.D.terms].map((term) => <div key={term[0]}>{activationFormula(term)}</div>)}
           </div>
         </details>
       ))}
       <details className="formula-details">
         <summary><span className="math-index">R</span> Общая надёжность</summary>
         <div className="flows" tabIndex={0} aria-label="Уравнение общей надёжности">
-          {flowFormula('B', 'R', reliabilityEquation.B)}
-          {flowFormula('D', 'R', reliabilityEquation.D)}
-          {balanceFormula('R', false)}
-          <Formula><mrow><mi>R</mi>{time}</mrow><mo>=</mo>{atTime('q', 'R')}</Formula>
+          <ReliabilityFormula method="matrix" />
         </div>
         <div className="activation-list">
           {[...reliabilityEquation.B.terms, ...reliabilityEquation.D.terms].map((term) => <div key={term[0]}>{activationFormula(term)}</div>)}

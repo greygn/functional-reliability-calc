@@ -15,7 +15,6 @@ function FactorScore({ index }: { index: number | 'i' }) {
 export default function ReliabilityFormula({ method }: { method: ReliabilityMethod }) {
   if (method === 'matrix') {
     const { B, D } = reliabilityEquation
-    const ids = [...B.terms, ...D.terms].map((term) => term[0])
     return <div className="reliability-formula">
       <math display="block">
         <mi>R</mi>{time}<mo>=</mo>{atTime('q', 'R')}<mo>=</mo>
@@ -23,9 +22,6 @@ export default function ReliabilityFormula({ method }: { method: ReliabilityMeth
       </math>
       {flowFormula('B', 'R', B)}
       {flowFormula('D', 'R', D)}
-      <p>Потоки строятся по строке R матрицы причинно-следственных связей так же, как для факторов:
-        +1 входит в B<sub>R</sub>, −1 — в D<sub>R</sub>. Функции влияния f<sub>{Math.min(...ids)}</sub>…f<sub>{Math.max(...ids)}</sub> приведены
-        в уравнении R. Шкала R ограничена от 0 до 1, поэтому L = 0, s = 1 и R = q<sub>R</sub>.</p>
     </div>
   }
 

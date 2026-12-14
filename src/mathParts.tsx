@@ -51,15 +51,16 @@ export function activationFormula([id, source, kind, a, b, c, center]: Activatio
   return block(<>{sub('f', id)}{parens(x)}<mo>=</mo>{expression}</>)
 }
 
-export function flowFormula(name: 'B' | 'D', factor: number | string, flow: Flow) {
-  const terms = flow.terms.map(([id, source]) => frac(
-    <mrow>{sub('f', id)}{parens(atTime('x', source))}</mrow>,
-    <mrow>{sub('f', id)}{parens(<mrow>{sub('x', source)}{parens(num(0))}</mrow>)}</mrow>,
-  ))
-  const shocks = flow.shocks.map((id) => sub('u', id))
-  const meanShock = shocks.length === 1 ? shocks[0] : frac(add(...shocks), num(shocks.length))
-  const product = terms.length === 1 ? terms[0] : <msup>{parens(mul(...terms))}{frac(num(1), num(terms.length))}</msup>
+export function matrixFlowExpression({ terms, shocks }: Flow) {
+  const product = mul(...terms.map(([id, source]) => (
+    <mrow>{sub('f', id)}{parens(atTime('x', source))}</mrow>
+  )))
+  const inputs = shocks.map((id) => atTime('Fak', id))
+  if (inputs.length === 0) return product
+  return mul(product, inputs.length === 1 ? inputs[0] : parens(add(...inputs)))
+}
 
-  return block(<>{atTime(name, factor)}<mo>=</mo>{shocks.length ? mul(product, parens(add(num(1), meanShock))) : product}</>)
+export function flowFormula(name: 'B' | 'D', factor: number | string, flow: Flow) {
+  return block(<>{atTime(name, factor)}<mo>=</mo>{matrixFlowExpression(flow)}</>)
 }
 

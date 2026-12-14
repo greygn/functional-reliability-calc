@@ -211,7 +211,7 @@ function TrendPlot({ points, indices, normalized, colors, curves, mark, showCurs
           <span key={fraction} style={{ left: `${100 * fraction}%` }}>{formatNumber(fraction)}</span>
         ))}
       </div>
-      <div className="axis-title chart-x-title">X · Нормированное время τ = t/T</div>
+      <div className="axis-title chart-x-title">X · Нормированное время t/T</div>
     </div>
   </figure>
 }
@@ -243,7 +243,7 @@ export default function TrendChart({ points: forecastPoints, scenario }: { point
   const last = points.length - 1
   const mark = active === null ? last : Math.min(active, last)
   const selectedPoint = points[mark]
-  const tau = selectedPoint.time / points[last].time
+  const horizonFraction = selectedPoint.time / points[last].time
   const plotProps = { points, colors, mark, showCursor: active !== null, onPointChange: setActive }
 
   const multiplePlots = all || (!normalized && plots[0].length > 1)
@@ -288,7 +288,7 @@ export default function TrendChart({ points: forecastPoints, scenario }: { point
         <span>R(t) · Общая надёжность</span>
         <strong>{formatNumber(selectedPoint.reliability)}</strong>
       </span>
-      <span className="result-time">τ = {formatNumber(tau)} · t = {formatNumber(selectedPoint.time)} ед.</span>
+      <span className="result-time">t/T = {formatNumber(horizonFraction)} · t = {formatNumber(selectedPoint.time)} ед.</span>
     </div>
     <ReliabilityFormula method={reliabilityMethod} />
     {!normalized && <TrendPlot {...plotProps} indices={[reliabilityIndex]} normalized />}
